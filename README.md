@@ -1,6 +1,8 @@
 # Signal Analysis Lab
 
-Desktop teaching app for undergraduate signals. The lab generates a sampled sine, square, triangle, sawtooth, or noise waveform, passes it through the distortion block, and shows the result in the time domain, the FFT frequency domain, and a Fourier series view.
+Desktop teaching app for undergraduate signals. The lab builds one or more independent sources, combines them by addition, subtraction, or multiplication, passes the result through the distortion block, and shows each enabled source and the composite in the time domain and the FFT frequency domain.
+
+Waveforms are sine, square, triangle, sawtooth, noise, linear chirp, pulse train, exponential decay, Gaussian pulse, and damped sinusoid. Each source has its own parameters and an enable control. A Fourier series view is available when one enabled source is periodic.
 
 The chain is generator → distortion pass-through → analyzer. Sample rate is fixed at 1000 Hz, duration at 1.0 s, and the record length at 1000 samples.
 
@@ -41,7 +43,9 @@ On Windows, if needed:
 py -3 -m signal_lab
 ```
 
-Choose a waveform, then use the live controls. Amplitude, frequency, and phase each have a slider and a numeric field. Noise uses amplitude and a seed; frequency and phase are disabled for noise. Either control updates the active plot immediately. Use the Analyzer view list to switch among **Time domain**, **Frequency domain**, and **Fourier series**. Fourier series is available for the periodic waveforms and marked not applicable for noise. **Reset** restores the defaults: sine, amplitude 1.0, frequency 5.0 Hz, phase 0.0 rad.
+Each source has a waveform list and live controls. Enable or disable a source, then choose **add**, **subtract**, or **multiply**. Up to four sources can be used. Periodic waves use amplitude, frequency, and phase. Noise uses amplitude and a seed. A chirp uses start frequency, end frequency, amplitude, and phase. A pulse train uses repeat rate, duty cycle, amplitude, and phase. Exponential decay uses amplitude and decay rate. A Gaussian pulse uses amplitude, center, and width. A damped sinusoid uses amplitude, frequency, phase, and decay rate.
+
+The time and frequency plots draw a colored trace for each enabled source and a separate composite trace. Use the Analyzer view list to switch among **Time domain**, **Frequency domain**, and **Fourier series**. **Reset** restores one enabled 5 Hz sine and a second disabled source.
 
 ## Tests
 

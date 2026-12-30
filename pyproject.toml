@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "signal-analysis-lab"
-version = "0.2.0"
-description = "Desktop teaching lab for sampled signals: sine generator with time, FFT, and Fourier series views."
+version = "0.3.0"
+description = "Desktop teaching lab for sampled signals: composite generator with time, FFT, and Fourier series views."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
