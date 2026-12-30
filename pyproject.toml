@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "signal-analysis-lab"
-version = "0.5.0"
-description = "Desktop teaching lab for sampled signals: composite generator, digital filters, time scrolling, and analyzer views."
+version = "0.6.0"
+description = "Desktop teaching lab for sampled signals: composite generator, digital filters, time scrolling, analyzer views, and saved experiments."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"

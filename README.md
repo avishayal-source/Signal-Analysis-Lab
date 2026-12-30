@@ -49,6 +49,14 @@ The time and frequency plots draw a colored trace for each enabled source, a gra
 
 The analyzer also shows measurements of the filtered output and two draggable cursors on the time plot and on the frequency plot.
 
+## Experiments
+
+The Experiments panel saves the current lab state: sources and seeds, combine mode, sampling settings, filter settings, analyzer view, and cursor positions. Saved experiments live in a SQLite file in the standard user data folder for the app, not in the git repository. On Linux that folder is typically `~/.local/share/Signal Analysis Lab/` when Qt reports the application data location, or the same folder name under the platform user-data directory.
+
+Load restores the controls, view, and cursors, then reopens the time plot on 0 to 1 second. The visible scroll window is not stored as the restored view. **Export CSV** writes the samples currently visible in the time plot: time, each enabled source, the composite input, and the filter output.
+
+**Import JSON** rejects an invalid file as a whole and leaves the database unchanged. Unknown waveforms, unknown filter types, missing fields, wrong types, out-of-range values, and more than four sources are rejected.
+
 ## Time scrolling
 
 The sample clock stays at 1000 Hz. When the time plot is panned or zoomed, the lab evaluates each waveform at the absolute sample times `t = n / 1000` that cover the visible window.
