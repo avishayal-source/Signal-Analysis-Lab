@@ -1,4 +1,4 @@
-"""Main window: generator controls, pass-through chain, and time-domain plot."""
+"""Main window: generator controls, pass-through chain, and analyzer views."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QComboBox,
     QDoubleSpinBox,
     QFormLayout,
     QGroupBox,
@@ -14,6 +15,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QPushButton,
     QSlider,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -27,9 +29,11 @@ from signal_lab.constants import (
     APP_TITLE,
     DISPLAY_DECIMALS,
     DURATION_S,
+    FOURIER_NOTE,
     FREQUENCY_DEFAULT,
     FREQUENCY_MAX,
     FREQUENCY_MIN,
+    FREQUENCY_NOTE,
     FREQUENCY_STEP,
     FS_HZ,
     GENERATOR_NOTE,
@@ -40,11 +44,16 @@ from signal_lab.constants import (
     PHASE_MIN,
     PHASE_STEP,
     PLOT_NOTE,
+    VIEW_FOURIER,
+    VIEW_FREQUENCY,
+    VIEW_TIME,
     Y_MARGIN_FRACTION,
     ZERO_AMPLITUDE_Y_MAX,
     ZERO_AMPLITUDE_Y_MIN,
 )
+from signal_lab.fourier_series import harmonic_amplitudes
 from signal_lab.parameters import GeneratorParameters, apply_numeric_input, clamp
+from signal_lab.spectrum import single_sided_spectrum
 
 
 def _slider_ticks(minimum: float, maximum: float, step: float) -> int:
@@ -169,6 +178,35 @@ class MainWindow(QMainWindow):
         self.plot.setXRange(0.0, DURATION_S, padding=0)
         self.curve = self.plot.plot(pen=pg.mkPen(color="#1f77b4", width=2))
 
+        self.frequency_plot = pg.PlotWidget()
+        self.frequency_plot.setTitle("Frequency domain")
+        self.frequency_plot.setLabel("bottom", "Frequency (Hz)")
+        self.frequency_plot.setLabel("left", "Magnitude")
+        self.frequency_plot.showGrid(x=True, y=True, alpha=0.3)
+        self.frequency_plot.setXRange(0.0, FS_HZ / 2.0, padding=0)
+        self.spectrum_curve = self.frequency_plot.plot(pen=pg.mkPen(color="#d62728", width=2))
+
+        self.fourier_plot = pg.PlotWidget()
+        self.fourier_plot.setTitle("Fourier series")
+        self.fourier_plot.setLabel("bottom", "Frequency (Hz)")
+        self.fourier_plot.setLabel("left", "Harmonic amplitude")
+        self.fourier_plot.showGrid(x=True, y=True, alpha=0.3)
+        self.fourier_stems = self.fourier_plot.plot(
+            pen=None,
+            symbol="o",
+            symbolSize=9,
+            symbolBrush="#2ca02c",
+        )
+        self._fourier_lines: list[pg.PlotDataItem] = []
+
+        self.view_stack = QStackedWidget()
+        self.view_stack.addWidget(self.plot)
+        self.view_stack.addWidget(self.frequency_plot)
+        self.view_stack.addWidget(self.fourier_plot)
+
+        self.view_selector = QComboBox()
+        self.view_selector.addItems([VIEW_TIME, VIEW_FREQUENCY, VIEW_FOURIER])
+
         self.reset_button = QPushButton("Reset")
 
         self._build_layout()
@@ -190,12 +228,13 @@ class MainWindow(QMainWindow):
 
         distortion_box = QGroupBox("Distortion")
         distortion_layout = QVBoxLayout()
-        distortion_layout.addWidget(QLabel("Pass-through: y[n] = x[n]. No distortion in step 1."))
+        distortion_layout.addWidget(QLabel("Pass-through: y[n] = x[n]. No distortion in this stage."))
         distortion_box.setLayout(distortion_layout)
 
         analyzer_box = QGroupBox("Analyzer")
         analyzer_layout = QVBoxLayout()
-        analyzer_layout.addWidget(QLabel("View: Time domain"))
+        analyzer_layout.addWidget(QLabel("View"))
+        analyzer_layout.addWidget(self.view_selector)
         analyzer_box.setLayout(analyzer_layout)
 
         sampling_box = QGroupBox("Sampling")
@@ -214,7 +253,7 @@ class MainWindow(QMainWindow):
         left.addStretch(1)
 
         right = QVBoxLayout()
-        right.addWidget(self.plot, stretch=1)
+        right.addWidget(self.view_stack, stretch=1)
         right.addWidget(self.plot_note)
 
         root = QHBoxLayout()
@@ -244,6 +283,7 @@ class MainWindow(QMainWindow):
         self.phase.spin.editingFinished.connect(lambda: self._on_spin_committed(self.phase))
 
         self.reset_button.clicked.connect(self.reset)
+        self.view_selector.currentIndexChanged.connect(self._on_view_changed)
 
     def _on_slider(self, row: ParameterRow, tick: int) -> None:
         row.set_value(row.slider_to_value(tick), emit=False)
@@ -273,11 +313,60 @@ class MainWindow(QMainWindow):
         self.phase.set_value(PHASE_DEFAULT, emit=False)
         self.refresh()
 
+    def _on_view_changed(self, index: int) -> None:
+        self.view_stack.setCurrentIndex(index)
+        self._update_view_note()
+
+    def _update_view_note(self) -> None:
+        view = self.view_selector.currentText()
+        if view == VIEW_FREQUENCY:
+            self.plot_note.setText(FREQUENCY_NOTE)
+        elif view == VIEW_FOURIER:
+            self.plot_note.setText(FOURIER_NOTE)
+        else:
+            self.plot_note.setText(PLOT_NOTE)
+
     def refresh(self) -> None:
         record = run_chain(self.params)
         self.curve.setData(record.t, record.samples)
         self._update_axes(record.samples)
+        self._update_frequency_view(record)
+        self._update_fourier_view(record)
         self.generator_note.setText(f"{GENERATOR_NOTE} {self.params.live_clause()}")
+        self._update_view_note()
+
+    def _update_frequency_view(self, record) -> None:
+        frequencies, magnitude = single_sided_spectrum(record)
+        self.spectrum_curve.setData(frequencies, magnitude)
+        self.frequency_plot.setXRange(0.0, record.fs / 2.0, padding=0)
+        peak = float(np.max(magnitude)) if magnitude.size else 0.0
+        if peak <= 0.0:
+            self.frequency_plot.setYRange(0.0, 1.0, padding=0)
+            return
+        self.frequency_plot.setYRange(0.0, peak * (1.0 + Y_MARGIN_FRACTION), padding=0)
+
+    def _update_fourier_view(self, record) -> None:
+        for line in self._fourier_lines:
+            self.fourier_plot.removeItem(line)
+        self._fourier_lines.clear()
+
+        frequencies, amplitudes = harmonic_amplitudes(record, self.params.frequency)
+        self.fourier_stems.setData(frequencies, amplitudes)
+        for frequency, amplitude in zip(frequencies, amplitudes, strict=True):
+            line = self.fourier_plot.plot(
+                [frequency, frequency],
+                [0.0, amplitude],
+                pen=pg.mkPen(color="#2ca02c", width=2),
+            )
+            self._fourier_lines.append(line)
+
+        right = float(frequencies[-1]) if frequencies.size else 10.0
+        self.fourier_plot.setXRange(0.0, max(right * 1.1, 1.0), padding=0)
+        peak = float(np.max(amplitudes)) if amplitudes.size else 0.0
+        if peak <= 0.0:
+            self.fourier_plot.setYRange(0.0, 1.0, padding=0)
+            return
+        self.fourier_plot.setYRange(0.0, peak * (1.0 + Y_MARGIN_FRACTION), padding=0)
 
     def _update_axes(self, samples: np.ndarray) -> None:
         self.plot.setXRange(0.0, DURATION_S, padding=0)
