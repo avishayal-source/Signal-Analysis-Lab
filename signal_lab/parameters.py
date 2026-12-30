@@ -11,9 +11,15 @@ from signal_lab.constants import (
     FREQUENCY_DEFAULT,
     FREQUENCY_MAX,
     FREQUENCY_MIN,
+    PERIODIC_WAVEFORMS,
     PHASE_DEFAULT,
     PHASE_MAX,
     PHASE_MIN,
+    SEED_DEFAULT,
+    SEED_MAX,
+    SEED_MIN,
+    WAVEFORM_DEFAULT,
+    WAVEFORMS,
 )
 
 
@@ -50,23 +56,37 @@ def apply_numeric_input(text: str, previous: float, minimum: float, maximum: flo
 
 @dataclass
 class GeneratorParameters:
+    waveform: str = WAVEFORM_DEFAULT
     amplitude: float = AMPLITUDE_DEFAULT
     frequency: float = FREQUENCY_DEFAULT
     phase: float = PHASE_DEFAULT
+    seed: int = SEED_DEFAULT
 
     def clamp_all(self) -> None:
+        if self.waveform not in WAVEFORMS:
+            self.waveform = WAVEFORM_DEFAULT
         self.amplitude = clamp(self.amplitude, AMPLITUDE_MIN, AMPLITUDE_MAX)
         self.frequency = clamp(self.frequency, FREQUENCY_MIN, FREQUENCY_MAX)
         self.phase = clamp(self.phase, PHASE_MIN, PHASE_MAX)
+        self.seed = int(clamp(float(self.seed), SEED_MIN, SEED_MAX))
 
     def reset(self) -> None:
+        self.waveform = WAVEFORM_DEFAULT
         self.amplitude = AMPLITUDE_DEFAULT
         self.frequency = FREQUENCY_DEFAULT
         self.phase = PHASE_DEFAULT
+        self.seed = SEED_DEFAULT
+
+    @property
+    def is_periodic(self) -> bool:
+        return self.waveform in PERIODIC_WAVEFORMS
 
     def live_clause(self) -> str:
+        if self.waveform == "noise":
+            return (
+                f"Now: noise, A = {self.amplitude:.2f}, seed = {self.seed}."
+            )
         return (
-            f"Now: A = {self.amplitude:.2f}, "
-            f"f = {self.frequency:.2f} Hz, "
-            f"phase = {self.phase:.2f} rad."
+            f"Now: {self.waveform}, A = {self.amplitude:.2f}, "
+            f"f = {self.frequency:.2f} Hz, phase = {self.phase:.2f} rad."
         )

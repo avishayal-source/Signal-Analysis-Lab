@@ -25,6 +25,31 @@ PHASE_MIN = -math.pi
 PHASE_MAX = math.pi
 PHASE_STEP = 0.01
 
+WAVEFORM_SINE = "sine"
+WAVEFORM_SQUARE = "square"
+WAVEFORM_TRIANGLE = "triangle"
+WAVEFORM_SAWTOOTH = "sawtooth"
+WAVEFORM_NOISE = "noise"
+WAVEFORMS = (
+    WAVEFORM_SINE,
+    WAVEFORM_SQUARE,
+    WAVEFORM_TRIANGLE,
+    WAVEFORM_SAWTOOTH,
+    WAVEFORM_NOISE,
+)
+PERIODIC_WAVEFORMS = (
+    WAVEFORM_SINE,
+    WAVEFORM_SQUARE,
+    WAVEFORM_TRIANGLE,
+    WAVEFORM_SAWTOOTH,
+)
+WAVEFORM_DEFAULT = WAVEFORM_SINE
+
+SEED_DEFAULT = 1
+SEED_MIN = 0
+SEED_MAX = 9999
+SEED_STEP = 1
+
 # Display precision (spec assumption A17). Phase limits use extra digits
 # so the slider can reach ±π rather than a rounded ±3.14.
 DISPLAY_DECIMALS = 2
@@ -38,8 +63,13 @@ Y_MARGIN_FRACTION = 0.1
 APP_TITLE = "Signal Analysis Lab"
 
 GENERATOR_NOTE = (
-    "A sine is set by amplitude, frequency, and phase. Amplitude sets height. "
+    "A periodic waveform is set by amplitude, frequency, and phase. Amplitude sets height. "
     "Frequency sets how many cycles occur each second. Phase shifts the waveform in time."
+)
+
+NOISE_NOTE = (
+    "Noise is not periodic. Amplitude sets the scale of the random samples. "
+    "The seed repeats the same noise pattern. Fourier series does not apply to noise."
 )
 
 PLOT_NOTE = (
@@ -55,8 +85,13 @@ FREQUENCY_NOTE = (
 
 FOURIER_NOTE = (
     "Fourier series describes a periodic signal by harmonics of its fundamental. "
-    "A pure sine has one harmonic at its frequency. "
+    "A pure sine has one harmonic. Square, triangle, and sawtooth waves have several harmonics. "
     "The FFT spectrum is the frequency view of the finite sampled record and is shown for every signal."
+)
+
+FOURIER_UNAVAILABLE_NOTE = (
+    "Fourier series is not applicable to noise, because noise is not periodic. "
+    "Use the FFT spectrum as the frequency view for this signal."
 )
 
 VIEW_TIME = "Time domain"

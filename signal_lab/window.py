@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QPushButton,
     QSlider,
+    QSpinBox,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -30,6 +31,7 @@ from signal_lab.constants import (
     DISPLAY_DECIMALS,
     DURATION_S,
     FOURIER_NOTE,
+    FOURIER_UNAVAILABLE_NOTE,
     FREQUENCY_DEFAULT,
     FREQUENCY_MAX,
     FREQUENCY_MIN,
@@ -38,15 +40,22 @@ from signal_lab.constants import (
     FS_HZ,
     GENERATOR_NOTE,
     N_SAMPLES,
+    NOISE_NOTE,
     PHASE_DEFAULT,
     PHASE_DISPLAY_DECIMALS,
     PHASE_MAX,
     PHASE_MIN,
     PHASE_STEP,
     PLOT_NOTE,
+    SEED_DEFAULT,
+    SEED_MAX,
+    SEED_MIN,
     VIEW_FOURIER,
     VIEW_FREQUENCY,
     VIEW_TIME,
+    WAVEFORM_DEFAULT,
+    WAVEFORM_NOISE,
+    WAVEFORMS,
     Y_MARGIN_FRACTION,
     ZERO_AMPLITUDE_Y_MAX,
     ZERO_AMPLITUDE_Y_MIN,
@@ -138,6 +147,9 @@ class MainWindow(QMainWindow):
 
         self.params = GeneratorParameters()
 
+        self.waveform_selector = QComboBox()
+        self.waveform_selector.addItems(list(WAVEFORMS))
+
         self.amplitude = ParameterRow(
             "Amplitude",
             AMPLITUDE_MIN,
@@ -164,6 +176,10 @@ class MainWindow(QMainWindow):
             PHASE_DISPLAY_DECIMALS,
             suffix=" rad",
         )
+        self.seed_spin = QSpinBox()
+        self.seed_spin.setRange(SEED_MIN, SEED_MAX)
+        self.seed_spin.setValue(SEED_DEFAULT)
+        self.seed_label = QLabel("Seed")
 
         self.generator_note = QLabel()
         self.generator_note.setWordWrap(True)
@@ -182,6 +198,7 @@ class MainWindow(QMainWindow):
         self.frequency_plot.setTitle("Frequency domain")
         self.frequency_plot.setLabel("bottom", "Frequency (Hz)")
         self.frequency_plot.setLabel("left", "Magnitude")
+        self.frequency_plot.getAxis("left").enableAutoSIPrefix(False)
         self.frequency_plot.showGrid(x=True, y=True, alpha=0.3)
         self.frequency_plot.setXRange(0.0, FS_HZ / 2.0, padding=0)
         self.spectrum_curve = self.frequency_plot.plot(pen=pg.mkPen(color="#d62728", width=2))
@@ -190,6 +207,7 @@ class MainWindow(QMainWindow):
         self.fourier_plot.setTitle("Fourier series")
         self.fourier_plot.setLabel("bottom", "Frequency (Hz)")
         self.fourier_plot.setLabel("left", "Harmonic amplitude")
+        self.fourier_plot.getAxis("left").enableAutoSIPrefix(False)
         self.fourier_plot.showGrid(x=True, y=True, alpha=0.3)
         self.fourier_stems = self.fourier_plot.plot(
             pen=None,
@@ -216,11 +234,13 @@ class MainWindow(QMainWindow):
     def _build_layout(self) -> None:
         generator_box = QGroupBox("Generator")
         generator_form = QFormLayout()
+        generator_form.addRow("Waveform", self.waveform_selector)
         for row in (self.amplitude, self.frequency, self.phase):
             controls = QHBoxLayout()
             controls.addWidget(row.slider, stretch=3)
             controls.addWidget(row.spin, stretch=1)
             generator_form.addRow(row.label, controls)
+        generator_form.addRow(self.seed_label, self.seed_spin)
         generator_layout = QVBoxLayout()
         generator_layout.addLayout(generator_form)
         generator_layout.addWidget(self.generator_note)
@@ -284,6 +304,8 @@ class MainWindow(QMainWindow):
 
         self.reset_button.clicked.connect(self.reset)
         self.view_selector.currentIndexChanged.connect(self._on_view_changed)
+        self.waveform_selector.currentTextChanged.connect(self._on_waveform_changed)
+        self.seed_spin.valueChanged.connect(self._on_seed_changed)
 
     def _on_slider(self, row: ParameterRow, tick: int) -> None:
         row.set_value(row.slider_to_value(tick), emit=False)
@@ -301,16 +323,45 @@ class MainWindow(QMainWindow):
         self._sync_params_from_rows()
         self.refresh()
 
+    def _on_waveform_changed(self, waveform: str) -> None:
+        self.params.waveform = waveform
+        self._update_generator_controls()
+        self.refresh()
+
+    def _on_seed_changed(self, seed: int) -> None:
+        self.params.seed = seed
+        self.refresh()
+
+    def _update_generator_controls(self) -> None:
+        noise = self.params.waveform == WAVEFORM_NOISE
+        self.frequency.slider.setEnabled(not noise)
+        self.frequency.spin.setEnabled(not noise)
+        self.phase.slider.setEnabled(not noise)
+        self.phase.spin.setEnabled(not noise)
+        self.seed_spin.setEnabled(noise)
+        self.seed_label.setEnabled(noise)
+        self.seed_spin.setVisible(noise)
+        self.seed_label.setVisible(noise)
+
     def _sync_params_from_rows(self) -> None:
+        self.params.waveform = self.waveform_selector.currentText()
         self.params.amplitude = self.amplitude.value()
         self.params.frequency = self.frequency.value()
         self.params.phase = self.phase.value()
+        self.params.seed = int(self.seed_spin.value())
 
     def reset(self) -> None:
         self.params.reset()
+        self.waveform_selector.blockSignals(True)
+        self.waveform_selector.setCurrentText(WAVEFORM_DEFAULT)
+        self.waveform_selector.blockSignals(False)
         self.amplitude.set_value(AMPLITUDE_DEFAULT, emit=False)
         self.frequency.set_value(FREQUENCY_DEFAULT, emit=False)
         self.phase.set_value(PHASE_DEFAULT, emit=False)
+        self.seed_spin.blockSignals(True)
+        self.seed_spin.setValue(SEED_DEFAULT)
+        self.seed_spin.blockSignals(False)
+        self._update_generator_controls()
         self.refresh()
 
     def _on_view_changed(self, index: int) -> None:
@@ -322,17 +373,23 @@ class MainWindow(QMainWindow):
         if view == VIEW_FREQUENCY:
             self.plot_note.setText(FREQUENCY_NOTE)
         elif view == VIEW_FOURIER:
-            self.plot_note.setText(FOURIER_NOTE)
+            if self.params.is_periodic:
+                self.plot_note.setText(FOURIER_NOTE)
+            else:
+                self.plot_note.setText(FOURIER_UNAVAILABLE_NOTE)
         else:
             self.plot_note.setText(PLOT_NOTE)
 
     def refresh(self) -> None:
+        self._sync_params_from_rows()
         record = run_chain(self.params)
         self.curve.setData(record.t, record.samples)
         self._update_axes(record.samples)
         self._update_frequency_view(record)
         self._update_fourier_view(record)
-        self.generator_note.setText(f"{GENERATOR_NOTE} {self.params.live_clause()}")
+        note = NOISE_NOTE if self.params.waveform == WAVEFORM_NOISE else GENERATOR_NOTE
+        self.generator_note.setText(f"{note} {self.params.live_clause()}")
+        self._update_generator_controls()
         self._update_view_note()
 
     def _update_frequency_view(self, record) -> None:
@@ -349,6 +406,12 @@ class MainWindow(QMainWindow):
         for line in self._fourier_lines:
             self.fourier_plot.removeItem(line)
         self._fourier_lines.clear()
+
+        if not self.params.is_periodic:
+            self.fourier_stems.setData([], [])
+            self.fourier_plot.setXRange(0.0, 10.0, padding=0)
+            self.fourier_plot.setYRange(0.0, 1.0, padding=0)
+            return
 
         frequencies, amplitudes = harmonic_amplitudes(record, self.params.frequency)
         self.fourier_stems.setData(frequencies, amplitudes)
@@ -377,10 +440,25 @@ class MainWindow(QMainWindow):
         margin = max(Y_MARGIN_FRACTION * peak, 0.05)
         self.plot.setYRange(-peak - margin, peak + margin, padding=0)
 
-    def set_generator(self, amplitude: float, frequency: float, phase: float) -> None:
+    def set_generator(
+        self,
+        amplitude: float,
+        frequency: float,
+        phase: float,
+        waveform: str | None = None,
+        seed: int | None = None,
+    ) -> None:
         """Test helper: apply clamped generator values and redraw."""
+        if waveform is not None:
+            self.waveform_selector.blockSignals(True)
+            self.waveform_selector.setCurrentText(waveform)
+            self.waveform_selector.blockSignals(False)
         self.amplitude.set_value(amplitude, emit=False)
         self.frequency.set_value(frequency, emit=False)
         self.phase.set_value(phase, emit=False)
+        if seed is not None:
+            self.seed_spin.blockSignals(True)
+            self.seed_spin.setValue(seed)
+            self.seed_spin.blockSignals(False)
         self._sync_params_from_rows()
         self.refresh()
