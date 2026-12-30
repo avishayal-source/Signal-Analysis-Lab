@@ -1,4 +1,4 @@
-"""Main window: composite generator controls, pass-through chain, and analyzer views."""
+"""Main window: composite generator, filter stage, and analyzer views."""
 
 from __future__ import annotations
 
@@ -19,11 +19,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from signal_lab.chain import run_composite
+from signal_lab.chain import evaluate_chain
 from signal_lab.constants import (
     APP_TITLE,
     CHIRP_NOTE,
-    COMPOSITE_COLOR,
     COMPOSITE_NOTE,
     CURSOR_NOTE,
     DAMPED_NOTE,
@@ -40,9 +39,15 @@ from signal_lab.constants import (
     FS_HZ,
     GAUSSIAN_NOTE,
     GENERATOR_NOTE,
+    INPUT_COLOR,
+    MAGNITUDE_COLOR,
+    MAGNITUDE_NOTE,
     MAX_SOURCES,
     N_SAMPLES,
     NOISE_NOTE,
+    OUTPUT_COLOR,
+    PHASE_COLOR,
+    PHASE_NOTE,
     PLOT_NOTE,
     PULSE_NOTE,
     SOURCE_COLORS,
@@ -53,6 +58,8 @@ from signal_lab.constants import (
     TIME_MEASUREMENT_NOTE,
     VIEW_FOURIER,
     VIEW_FREQUENCY,
+    VIEW_MAGNITUDE,
+    VIEW_PHASE,
     VIEW_TIME,
     WAVEFORM_CHIRP,
     WAVEFORM_DAMPED,
@@ -65,6 +72,9 @@ from signal_lab.constants import (
     ZERO_AMPLITUDE_Y_MIN,
 )
 from signal_lab.cursors import pair_readout
+from signal_lab.filter_editor import FilterEditor
+from signal_lab.filter_parameters import FilterParameters
+from signal_lab.filters import response_of
 from signal_lab.fourier_series import harmonic_amplitudes
 from signal_lab.measurements import (
     displayed_harmonics,
@@ -75,6 +85,7 @@ from signal_lab.parameter_row import ParameterRow
 from signal_lab.parameters import CompositeParameters, GeneratorParameters, default_source
 from signal_lab.source_editor import SourceEditor
 from signal_lab.spectrum import single_sided_spectrum
+from signal_lab.timebase import times_covering
 
 
 class MainWindow(QMainWindow):
@@ -84,7 +95,12 @@ class MainWindow(QMainWindow):
         self.resize(1520, 980)
 
         self.composite = CompositeParameters()
+        self.filter_params = FilterParameters()
         self.source_editors: list[SourceEditor] = []
+        self.filter_editor = FilterEditor(self.filter_params)
+        self._setting_range = False
+        self._refreshing = False
+        self._last_time_indices: tuple[int, int] | None = None
 
         self.combine_selector = QComboBox()
         self.combine_selector.addItems(["add", "subtract", "multiply"])
@@ -101,6 +117,7 @@ class MainWindow(QMainWindow):
         self.plot.setLabel("bottom", "Time (s)")
         self.plot.setLabel("left", "Amplitude")
         self.plot.getAxis("left").enableAutoSIPrefix(False)
+        self.plot.getAxis("bottom").enableAutoSIPrefix(False)
         self.plot.showGrid(x=True, y=True, alpha=0.3)
         self.plot.setXRange(0.0, DURATION_S, padding=0)
         self.time_legend = self.plot.addLegend(offset=(8, 8))
@@ -108,7 +125,8 @@ class MainWindow(QMainWindow):
             self.plot.plot(pen=pg.mkPen(color=color, width=1.5))
             for color in SOURCE_COLORS
         ]
-        self.curve = self.plot.plot(pen=pg.mkPen(color=COMPOSITE_COLOR, width=2.5))
+        self.input_curve = self.plot.plot(pen=pg.mkPen(color=INPUT_COLOR, width=1.6))
+        self.curve = self.plot.plot(pen=pg.mkPen(color=OUTPUT_COLOR, width=2.5))
         self.time_cursor_a = self._make_cursor(TIME_CURSOR_A_POS, TIME_CURSOR_A_COLOR, "A")
         self.time_cursor_b = self._make_cursor(TIME_CURSOR_B_POS, TIME_CURSOR_B_COLOR, "B")
         self.plot.addItem(self.time_cursor_a)
@@ -131,6 +149,9 @@ class MainWindow(QMainWindow):
             self.frequency_plot.plot(pen=pg.mkPen(color=color, width=1.5))
             for color in SOURCE_COLORS
         ]
+        self.input_spectrum = self.frequency_plot.plot(
+            pen=pg.mkPen(color=INPUT_COLOR, width=1.6)
+        )
         self.spectrum_curve = self.frequency_plot.plot(
             pen=pg.mkPen(color="#d62728", width=2.5)
         )
@@ -157,14 +178,41 @@ class MainWindow(QMainWindow):
         )
         self._fourier_lines: list[pg.PlotDataItem] = []
 
+        self.magnitude_plot = pg.PlotWidget()
+        self.magnitude_plot.setTitle("Magnitude response")
+        self.magnitude_plot.setLabel("bottom", "Frequency (Hz)")
+        self.magnitude_plot.setLabel("left", "Magnitude")
+        self.magnitude_plot.getAxis("left").enableAutoSIPrefix(False)
+        self.magnitude_plot.showGrid(x=True, y=True, alpha=0.3)
+        self.magnitude_plot.setXRange(0.0, FS_HZ / 2.0, padding=0)
+        self.magnitude_curve = self.magnitude_plot.plot(
+            pen=pg.mkPen(color=MAGNITUDE_COLOR, width=2.2)
+        )
+
+        self.phase_plot = pg.PlotWidget()
+        self.phase_plot.setTitle("Phase response")
+        self.phase_plot.setLabel("bottom", "Frequency (Hz)")
+        self.phase_plot.setLabel("left", "Phase (rad)")
+        self.phase_plot.getAxis("left").enableAutoSIPrefix(False)
+        self.phase_plot.showGrid(x=True, y=True, alpha=0.3)
+        self.phase_plot.setXRange(0.0, FS_HZ / 2.0, padding=0)
+        self.phase_curve = self.phase_plot.plot(pen=pg.mkPen(color=PHASE_COLOR, width=2.2))
+
         self.view_stack = QStackedWidget()
         self.view_stack.addWidget(self.plot)
         self.view_stack.addWidget(self.frequency_plot)
         self.view_stack.addWidget(self.fourier_plot)
+        self.view_stack.addWidget(self.magnitude_plot)
+        self.view_stack.addWidget(self.phase_plot)
         self.view_stack.setMinimumHeight(340)
 
         self.view_selector = QComboBox()
-        self.view_selector.addItems([VIEW_TIME, VIEW_FREQUENCY, VIEW_FOURIER])
+        self.view_selector.addItems(
+            [VIEW_TIME, VIEW_FREQUENCY, VIEW_FOURIER, VIEW_MAGNITUDE, VIEW_PHASE]
+        )
+
+        self.duration_label = QLabel(f"{DURATION_S:.1f} s")
+        self.samples_label = QLabel(str(N_SAMPLES))
 
         self.reset_button = QPushButton("Reset")
         self.source_holder = QWidget()
@@ -196,6 +244,7 @@ class MainWindow(QMainWindow):
         self._build_layout()
         self._connect_controls()
         self.refresh()
+        self.plot.getViewBox().sigXRangeChanged.connect(self._on_time_x_range_changed)
 
     @property
     def params(self) -> GeneratorParameters:
@@ -259,10 +308,7 @@ class MainWindow(QMainWindow):
         generator_layout.addWidget(self.generator_note)
         generator_box.setLayout(generator_layout)
 
-        distortion_box = QGroupBox("Distortion")
-        distortion_layout = QVBoxLayout()
-        distortion_layout.addWidget(QLabel("Pass-through: y[n] = x[n]. No distortion in this stage."))
-        distortion_box.setLayout(distortion_layout)
+        distortion_box = self.filter_editor
 
         analyzer_box = QGroupBox("Analyzer")
         analyzer_layout = QVBoxLayout()
@@ -273,8 +319,8 @@ class MainWindow(QMainWindow):
         sampling_box = QGroupBox("Sampling")
         sampling_form = QFormLayout()
         sampling_form.addRow("Sample rate", QLabel(f"{FS_HZ:.0f} Hz"))
-        sampling_form.addRow("Duration", QLabel(f"{DURATION_S:.1f} s"))
-        sampling_form.addRow("Samples", QLabel(str(N_SAMPLES)))
+        sampling_form.addRow("Visible duration", self.duration_label)
+        sampling_form.addRow("Visible samples", self.samples_label)
         sampling_box.setLayout(sampling_form)
 
         left = QVBoxLayout()
@@ -309,6 +355,7 @@ class MainWindow(QMainWindow):
         self.combine_selector.currentTextChanged.connect(self._on_combine_changed)
         self.add_source_button.clicked.connect(self.add_source)
         self.remove_source_button.clicked.connect(self.remove_source)
+        self.filter_editor.changed.connect(self.refresh)
         self.time_cursor_a.sigPositionChanged.connect(self._on_time_cursor_moved)
         self.time_cursor_b.sigPositionChanged.connect(self._on_time_cursor_moved)
         self.frequency_cursor_a.sigPositionChanged.connect(self._on_frequency_cursor_moved)
@@ -343,10 +390,13 @@ class MainWindow(QMainWindow):
 
     def reset(self) -> None:
         self.composite.reset()
+        self.filter_params.reset()
+        self.filter_editor.reset()
         self.combine_selector.blockSignals(True)
         self.combine_selector.setCurrentText("add")
         self.combine_selector.blockSignals(False)
         self._rebuild_source_editors()
+        self.set_time_range(0.0, DURATION_S)
         self.refresh()
 
     def _on_view_changed(self, index: int) -> None:
@@ -371,6 +421,10 @@ class MainWindow(QMainWindow):
                 self.plot_note.setText(FOURIER_NOTE)
             else:
                 self.plot_note.setText(FOURIER_UNAVAILABLE_NOTE)
+        elif view == VIEW_MAGNITUDE:
+            self.plot_note.setText(MAGNITUDE_NOTE)
+        elif view == VIEW_PHASE:
+            self.plot_note.setText(PHASE_NOTE)
         else:
             self.plot_note.setText(PLOT_NOTE)
 
@@ -393,20 +447,66 @@ class MainWindow(QMainWindow):
             return DAMPED_NOTE
         return GENERATOR_NOTE
 
+    def visible_time_range(self) -> tuple[float, float]:
+        x_range = self.plot.getViewBox().viewRange()[0]
+        return float(x_range[0]), float(x_range[1])
+
+    def set_time_range(self, t_start: float, t_end: float) -> None:
+        """Set the time-plot window and redraw the continued signal."""
+        self._setting_range = True
+        try:
+            self.plot.setXRange(t_start, t_end, padding=0)
+        finally:
+            self._setting_range = False
+        self.refresh()
+
+    def _visible_times(self) -> np.ndarray:
+        t_start, t_end = self.visible_time_range()
+        return times_covering(t_start, t_end, fs=FS_HZ)
+
+    def _on_time_x_range_changed(self, *_args: object) -> None:
+        if self._setting_range or self._refreshing:
+            return
+        times = self._visible_times()
+        if times.size == 0:
+            return
+        indices = (int(round(times[0] * FS_HZ)), int(round(times[-1] * FS_HZ)))
+        if indices == self._last_time_indices:
+            return
+        self.refresh()
+
     def refresh(self) -> None:
-        self._sync_params_from_editors()
-        sources, record = run_composite(self.composite)
-        self._update_time_view(sources, record)
-        self._update_frequency_view(sources, record)
-        self._update_fourier_view(record)
-        self._update_measurements(record)
-        live_bits = []
-        for index, source in self.composite.enabled_sources():
-            live_bits.append(f"S{index + 1} {source.live_clause()}")
-        live = " ".join(live_bits) if live_bits else "Now: no source enabled."
-        mode = self.composite.mode
-        self.generator_note.setText(f"{self._teaching_note()} Combine: {mode}. {live}")
-        self._update_view_note()
+        if self._refreshing:
+            return
+        self._refreshing = True
+        try:
+            self._sync_params_from_editors()
+            self.filter_params = self.filter_editor.read_parameters()
+            times = self._visible_times()
+            result = evaluate_chain(self.composite, self.filter_params, times=times)
+            record = result.output_record
+            self._update_time_view(result.sources, result.input_record, record)
+            self._update_frequency_view(result.sources, result.input_record, record)
+            self._update_fourier_view(record)
+            self._update_response_views()
+            self._update_measurements(record)
+            self._keep_time_cursors_visible()
+            self._update_time_cursor_readout()
+            self._update_sampling_labels(record)
+            if times.size:
+                self._last_time_indices = (
+                    int(round(times[0] * FS_HZ)),
+                    int(round(times[-1] * FS_HZ)),
+                )
+            live_bits = []
+            for index, source in self.composite.enabled_sources():
+                live_bits.append(f"S{index + 1} {source.live_clause()}")
+            live = " ".join(live_bits) if live_bits else "Now: no source enabled."
+            mode = self.composite.mode
+            self.generator_note.setText(f"{self._teaching_note()} Combine: {mode}. {live}")
+            self._update_view_note()
+        finally:
+            self._refreshing = False
 
     def _refresh_legends(self, active_indices: set[int]) -> None:
         self.time_legend.clear()
@@ -415,8 +515,10 @@ class MainWindow(QMainWindow):
             label = f"Source {index + 1}"
             self.time_legend.addItem(self.source_curves[index], label)
             self.frequency_legend.addItem(self.source_spectra[index], label)
-        self.time_legend.addItem(self.curve, "Composite")
-        self.frequency_legend.addItem(self.spectrum_curve, "Composite")
+        self.time_legend.addItem(self.input_curve, "Input")
+        self.time_legend.addItem(self.curve, "Output")
+        self.frequency_legend.addItem(self.input_spectrum, "Input")
+        self.frequency_legend.addItem(self.spectrum_curve, "Output")
 
     def _clear_unused_curves(self, active_indices: set[int]) -> None:
         for index, curve in enumerate(self.source_curves):
@@ -429,15 +531,17 @@ class MainWindow(QMainWindow):
     def _update_time_view(
         self,
         sources: list[tuple[int, object]],
+        input_record,
         record,
     ) -> None:
         active = set()
-        plotted = [record.samples]
+        plotted = [input_record.samples, record.samples]
         for index, source_record in sources:
             active.add(index)
             self.source_curves[index].setData(source_record.t, source_record.samples)
             plotted.append(source_record.samples)
         self._clear_unused_curves(active)
+        self.input_curve.setData(input_record.t, input_record.samples)
         self.curve.setData(record.t, record.samples)
         self._time_axis = np.asarray(record.t, dtype=float)
         self._time_samples = np.asarray(record.samples, dtype=float)
@@ -448,6 +552,7 @@ class MainWindow(QMainWindow):
     def _update_frequency_view(
         self,
         sources: list[tuple[int, object]],
+        input_record,
         record,
     ) -> None:
         peak = 0.0
@@ -456,6 +561,10 @@ class MainWindow(QMainWindow):
             self.source_spectra[index].setData(frequencies, magnitude)
             if magnitude.size:
                 peak = max(peak, float(np.max(magnitude)))
+        input_frequencies, input_magnitude = single_sided_spectrum(input_record)
+        self.input_spectrum.setData(input_frequencies, input_magnitude)
+        if input_magnitude.size:
+            peak = max(peak, float(np.max(input_magnitude)))
         frequencies, magnitude = single_sided_spectrum(record)
         self.spectrum_curve.setData(frequencies, magnitude)
         self._spectrum_frequencies = np.asarray(frequencies, dtype=float)
@@ -467,6 +576,35 @@ class MainWindow(QMainWindow):
             self.frequency_plot.setYRange(0.0, 1.0, padding=0)
             return
         self.frequency_plot.setYRange(0.0, peak * (1.0 + Y_MARGIN_FRACTION), padding=0)
+
+    def _update_response_views(self) -> None:
+        frequencies, magnitude, phase = response_of(self.filter_params, fs=FS_HZ)
+        self.magnitude_curve.setData(frequencies, magnitude)
+        self.phase_curve.setData(frequencies, phase)
+        mag_peak = float(np.max(magnitude)) if magnitude.size else 1.0
+        self.magnitude_plot.setXRange(0.0, FS_HZ / 2.0, padding=0)
+        self.magnitude_plot.setYRange(0.0, max(mag_peak * (1.0 + Y_MARGIN_FRACTION), 1.1), padding=0)
+        finite_phase = phase[np.isfinite(phase)] if phase.size else phase
+        if finite_phase.size:
+            phase_min = float(np.min(finite_phase))
+            phase_max = float(np.max(finite_phase))
+        else:
+            phase_min, phase_max = -1.0, 1.0
+        if abs(phase_max - phase_min) < 1e-9:
+            phase_min -= 1.0
+            phase_max += 1.0
+        margin = 0.1 * (phase_max - phase_min)
+        self.phase_plot.setXRange(0.0, FS_HZ / 2.0, padding=0)
+        self.phase_plot.setYRange(phase_min - margin, phase_max + margin, padding=0)
+
+    def _update_sampling_labels(self, record) -> None:
+        if record.n_samples == 0:
+            self.duration_label.setText("0.0 s")
+            self.samples_label.setText("0")
+            return
+        duration = float(record.t[-1] - record.t[0] + 1.0 / record.fs)
+        self.duration_label.setText(f"{duration:.3f} s")
+        self.samples_label.setText(str(record.n_samples))
 
     def _update_fourier_view(self, record) -> None:
         for line in self._fourier_lines:
@@ -499,7 +637,6 @@ class MainWindow(QMainWindow):
         self.fourier_plot.setYRange(0.0, peak * (1.0 + Y_MARGIN_FRACTION), padding=0)
 
     def _update_axes(self, samples: np.ndarray) -> None:
-        self.plot.setXRange(0.0, DURATION_S, padding=0)
         if samples.size == 0 or np.allclose(samples, 0.0):
             self.plot.setYRange(ZERO_AMPLITUDE_Y_MIN, ZERO_AMPLITUDE_Y_MAX, padding=0)
             return
@@ -675,6 +812,25 @@ class MainWindow(QMainWindow):
             return
         self._snap_frequency_cursors()
         self._update_frequency_cursor_readout()
+
+    def _keep_time_cursors_visible(self) -> None:
+        if self._time_axis.size == 0:
+            return
+        t_start = float(self._time_axis[0])
+        t_end = float(self._time_axis[-1])
+        span = max(t_end - t_start, 1.0 / FS_HZ)
+        targets = (
+            (self.time_cursor_a, t_start + 0.25 * span),
+            (self.time_cursor_b, t_start + 0.50 * span),
+        )
+        self._cursor_updating = True
+        try:
+            for cursor, fallback in targets:
+                value = float(cursor.value())
+                if value < t_start or value > t_end:
+                    cursor.setValue(fallback)
+        finally:
+            self._cursor_updating = False
 
     def _snap_time_cursors(self) -> None:
         if self._time_axis.size == 0:
