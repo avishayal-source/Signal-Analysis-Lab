@@ -1,6 +1,6 @@
 # Signal Analysis Lab
 
-Desktop teaching app for undergraduate signals. The lab generates a sampled sine, passes it through the distortion block, and shows the result in the time domain, the FFT frequency domain, and a Fourier series view.
+Desktop teaching app for undergraduate signals. The lab generates a sampled sine, square, triangle, sawtooth, or noise waveform, passes it through the distortion block, and shows the result in the time domain, the FFT frequency domain, and a Fourier series view.
 
 The chain is generator → distortion pass-through → analyzer. Sample rate is fixed at 1000 Hz, duration at 1.0 s, and the record length at 1000 samples.
 
@@ -41,7 +41,7 @@ On Windows, if needed:
 py -3 -m signal_lab
 ```
 
-Amplitude, frequency, and phase each have a slider and a numeric field. Either control updates the active plot immediately. Use the Analyzer view list to switch among **Time domain**, **Frequency domain**, and **Fourier series**. **Reset** restores the defaults: amplitude 1.0, frequency 5.0 Hz, phase 0.0 rad.
+Choose a waveform, then use the live controls. Amplitude, frequency, and phase each have a slider and a numeric field. Noise uses amplitude and a seed; frequency and phase are disabled for noise. Either control updates the active plot immediately. Use the Analyzer view list to switch among **Time domain**, **Frequency domain**, and **Fourier series**. Fourier series is available for the periodic waveforms and marked not applicable for noise. **Reset** restores the defaults: sine, amplitude 1.0, frequency 5.0 Hz, phase 0.0 rad.
 
 ## Tests
 
