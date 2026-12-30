@@ -23,6 +23,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from signal_lab.autozoom import (
+    fourier_view_range,
+    initial_time_range,
+    ranges_changed_substantially,
+    response_view_range,
+    spectrum_view_range,
+)
 from signal_lab.chain import evaluate_chain
 from signal_lab.constants import (
     APP_TITLE,
@@ -120,6 +127,11 @@ class MainWindow(QMainWindow):
         self._setting_range = False
         self._refreshing = False
         self._last_time_indices: tuple[int, int] | None = None
+        self._time_range = (0.0, DURATION_S)
+        self._shown_views: set[str] = set()
+        self._occupied_x: dict[str, tuple[float, float]] = {}
+        self._applied_x: dict[str, tuple[float, float]] = {}
+        self._zoom_basis: dict[str, tuple[float, float]] = {}
 
         self.combine_selector = QComboBox()
         self.combine_selector.addItems(["add", "subtract", "multiply"])
@@ -138,6 +150,7 @@ class MainWindow(QMainWindow):
         self.plot.getAxis("left").enableAutoSIPrefix(False)
         self.plot.getAxis("bottom").enableAutoSIPrefix(False)
         self.plot.showGrid(x=True, y=True, alpha=0.3)
+        self.plot.disableAutoRange()
         self.plot.setXRange(0.0, DURATION_S, padding=0)
         self.time_legend = self.plot.addLegend(offset=(8, 8))
         self.source_curves = [
@@ -162,6 +175,7 @@ class MainWindow(QMainWindow):
         self.frequency_plot.setLabel("left", "Magnitude")
         self.frequency_plot.getAxis("left").enableAutoSIPrefix(False)
         self.frequency_plot.showGrid(x=True, y=True, alpha=0.3)
+        self.frequency_plot.disableAutoRange()
         self.frequency_plot.setXRange(0.0, FS_HZ / 2.0, padding=0)
         self.frequency_legend = self.frequency_plot.addLegend(offset=(8, 8))
         self.source_spectra = [
@@ -189,6 +203,7 @@ class MainWindow(QMainWindow):
         self.fourier_plot.setLabel("left", "Harmonic amplitude")
         self.fourier_plot.getAxis("left").enableAutoSIPrefix(False)
         self.fourier_plot.showGrid(x=True, y=True, alpha=0.3)
+        self.fourier_plot.disableAutoRange()
         self.fourier_stems = self.fourier_plot.plot(
             pen=None,
             symbol="o",
@@ -203,6 +218,7 @@ class MainWindow(QMainWindow):
         self.magnitude_plot.setLabel("left", "Magnitude")
         self.magnitude_plot.getAxis("left").enableAutoSIPrefix(False)
         self.magnitude_plot.showGrid(x=True, y=True, alpha=0.3)
+        self.magnitude_plot.disableAutoRange()
         self.magnitude_plot.setXRange(0.0, FS_HZ / 2.0, padding=0)
         self.magnitude_curve = self.magnitude_plot.plot(
             pen=pg.mkPen(color=MAGNITUDE_COLOR, width=2.2)
@@ -214,6 +230,7 @@ class MainWindow(QMainWindow):
         self.phase_plot.setLabel("left", "Phase (rad)")
         self.phase_plot.getAxis("left").enableAutoSIPrefix(False)
         self.phase_plot.showGrid(x=True, y=True, alpha=0.3)
+        self.phase_plot.disableAutoRange()
         self.phase_plot.setXRange(0.0, FS_HZ / 2.0, padding=0)
         self.phase_curve = self.phase_plot.plot(pen=pg.mkPen(color=PHASE_COLOR, width=2.2))
 
@@ -262,8 +279,11 @@ class MainWindow(QMainWindow):
         self._rebuild_source_editors()
         self._build_layout()
         self._connect_controls()
+        self._apply_initial_time_zoom()
         self.refresh()
+        self._keep_time_cursors_visible()
         self.plot.getViewBox().sigXRangeChanged.connect(self._on_time_x_range_changed)
+        self._shown_views.add(VIEW_TIME)
         self._ensure_experiment_store()
         self._refresh_experiment_list()
 
@@ -430,12 +450,29 @@ class MainWindow(QMainWindow):
         self.combine_selector.setCurrentText("add")
         self.combine_selector.blockSignals(False)
         self._rebuild_source_editors()
-        self.set_time_range(0.0, DURATION_S)
+        self._shown_views.clear()
+        self._occupied_x.clear()
+        self._applied_x.clear()
+        self._zoom_basis.clear()
+        self._apply_initial_time_zoom()
         self.refresh()
+        self._keep_time_cursors_visible()
+        self._shown_views.add(self.view_selector.currentText())
 
     def _on_view_changed(self, index: int) -> None:
+        if index < 0 or index >= self.view_stack.count():
+            return
         self.view_stack.setCurrentIndex(index)
+        if self.view_selector.currentIndex() != index:
+            self.view_selector.blockSignals(True)
+            self.view_selector.setCurrentIndex(index)
+            self.view_selector.blockSignals(False)
         self._update_view_note()
+        if self.view_stack.currentWidget() is self.plot:
+            self._restore_time_plot_range()
+        self.refresh()
+        self._autozoom_visible_view(force=self.view_selector.currentText() not in self._shown_views)
+        self._shown_views.add(self.view_selector.currentText())
 
     def _fourier_source(self) -> GeneratorParameters | None:
         enabled = self.composite.enabled_sources()
@@ -482,17 +519,71 @@ class MainWindow(QMainWindow):
         return GENERATOR_NOTE
 
     def visible_time_range(self) -> tuple[float, float]:
-        x_range = self.plot.getViewBox().viewRange()[0]
-        return float(x_range[0]), float(x_range[1])
+        return float(self._time_range[0]), float(self._time_range[1])
 
     def set_time_range(self, t_start: float, t_end: float) -> None:
         """Set the time-plot window and redraw the continued signal."""
+        self._store_time_range(t_start, t_end)
+        self.refresh()
+
+    def _store_time_range(self, t_start: float, t_end: float) -> None:
+        if t_end < t_start:
+            t_start, t_end = t_end, t_start
+        if t_end <= t_start:
+            t_end = t_start + 1.0 / FS_HZ
+        self._time_range = (float(t_start), float(t_end))
+        self._restore_time_plot_range()
+
+    def _restore_time_plot_range(self) -> None:
+        t_start, t_end = self._time_range
         self._setting_range = True
         try:
             self.plot.setXRange(t_start, t_end, padding=0)
         finally:
             self._setting_range = False
-        self.refresh()
+
+    def _apply_initial_time_zoom(self) -> None:
+        previous = (
+            float(self.time_cursor_a.value()),
+            float(self.time_cursor_b.value()),
+        )
+        t_start, t_end = initial_time_range(self.composite)
+        self._store_time_range(t_start, t_end)
+        self._occupied_x[VIEW_TIME] = (t_start, t_end)
+        self._applied_x[VIEW_TIME] = (t_start, t_end)
+        self._zoom_basis[VIEW_TIME] = (t_start, t_end)
+        self._place_time_cursors(previous)
+
+    def _plot_for_view(self, view: str):
+        return {
+            VIEW_TIME: self.plot,
+            VIEW_FREQUENCY: self.frequency_plot,
+            VIEW_FOURIER: self.fourier_plot,
+            VIEW_MAGNITUDE: self.magnitude_plot,
+            VIEW_PHASE: self.phase_plot,
+        }.get(view)
+
+    def _autozoom_visible_view(self, force: bool = False) -> None:
+        """Zoom the visible analyzer plot when it is first shown or the occupied band moves."""
+        view = self.view_selector.currentText()
+        if view == VIEW_TIME:
+            return
+        plot = self._plot_for_view(view)
+        occupied = self._occupied_x.get(view)
+        if plot is None or occupied is None:
+            return
+        if self.view_stack.currentWidget() is not plot:
+            return
+        previous = self._zoom_basis.get(view)
+        first_show = view not in self._shown_views
+        changed = ranges_changed_substantially(previous, occupied)
+        if not (force or first_show or changed):
+            return
+        plot.setXRange(occupied[0], occupied[1], padding=0)
+        self._applied_x[view] = occupied
+        self._zoom_basis[view] = occupied
+        if view == VIEW_FREQUENCY:
+            self._keep_frequency_cursors_visible()
 
     def _visible_times(self) -> np.ndarray:
         t_start, t_end = self.visible_time_range()
@@ -501,6 +592,10 @@ class MainWindow(QMainWindow):
     def _on_time_x_range_changed(self, *_args: object) -> None:
         if self._setting_range or self._refreshing:
             return
+        if self.view_stack.currentWidget() is not self.plot:
+            return
+        x_range = self.plot.getViewBox().viewRange()[0]
+        self._time_range = (float(x_range[0]), float(x_range[1]))
         times = self._visible_times()
         if times.size == 0:
             return
@@ -539,6 +634,7 @@ class MainWindow(QMainWindow):
             mode = self.composite.mode
             self.generator_note.setText(f"{self._teaching_note()} Combine: {mode}. {live}")
             self._update_view_note()
+            self._autozoom_visible_view(force=False)
         finally:
             self._refreshing = False
 
@@ -605,7 +701,12 @@ class MainWindow(QMainWindow):
         self._spectrum_magnitude = np.asarray(magnitude, dtype=float)
         if magnitude.size:
             peak = max(peak, float(np.max(magnitude)))
-        self.frequency_plot.setXRange(0.0, record.fs / 2.0, padding=0)
+        occupied = spectrum_view_range(
+            self._spectrum_frequencies,
+            self._spectrum_magnitude,
+            nyquist_hz=record.fs / 2.0,
+        )
+        self._occupied_x[VIEW_FREQUENCY] = occupied
         if peak <= 0.0:
             self.frequency_plot.setYRange(0.0, 1.0, padding=0)
             return
@@ -616,7 +717,14 @@ class MainWindow(QMainWindow):
         self.magnitude_curve.setData(frequencies, magnitude)
         self.phase_curve.setData(frequencies, phase)
         mag_peak = float(np.max(magnitude)) if magnitude.size else 1.0
-        self.magnitude_plot.setXRange(0.0, FS_HZ / 2.0, padding=0)
+        occupied = response_view_range(
+            frequencies,
+            magnitude,
+            self.filter_params,
+            nyquist_hz=FS_HZ / 2.0,
+        )
+        self._occupied_x[VIEW_MAGNITUDE] = occupied
+        self._occupied_x[VIEW_PHASE] = occupied
         self.magnitude_plot.setYRange(0.0, max(mag_peak * (1.0 + Y_MARGIN_FRACTION), 1.1), padding=0)
         finite_phase = phase[np.isfinite(phase)] if phase.size else phase
         if finite_phase.size:
@@ -628,7 +736,6 @@ class MainWindow(QMainWindow):
             phase_min -= 1.0
             phase_max += 1.0
         margin = 0.1 * (phase_max - phase_min)
-        self.phase_plot.setXRange(0.0, FS_HZ / 2.0, padding=0)
         self.phase_plot.setYRange(phase_min - margin, phase_max + margin, padding=0)
 
     def _update_sampling_labels(self, record) -> None:
@@ -648,7 +755,7 @@ class MainWindow(QMainWindow):
         source = self._fourier_source()
         if source is None:
             self.fourier_stems.setData([], [])
-            self.fourier_plot.setXRange(0.0, 10.0, padding=0)
+            self._occupied_x[VIEW_FOURIER] = (0.0, 10.0)
             self.fourier_plot.setYRange(0.0, 1.0, padding=0)
             return
 
@@ -662,8 +769,7 @@ class MainWindow(QMainWindow):
             )
             self._fourier_lines.append(line)
 
-        right = float(frequencies[-1]) if frequencies.size else 10.0
-        self.fourier_plot.setXRange(0.0, max(right * 1.1, 1.0), padding=0)
+        self._occupied_x[VIEW_FOURIER] = fourier_view_range(frequencies, amplitudes)
         peak = float(np.max(amplitudes)) if amplitudes.size else 0.0
         if peak <= 0.0:
             self.fourier_plot.setYRange(0.0, 1.0, padding=0)
@@ -847,24 +953,53 @@ class MainWindow(QMainWindow):
         self._snap_frequency_cursors()
         self._update_frequency_cursor_readout()
 
+    def _place_time_cursors(self, positions: tuple[float, float]) -> None:
+        t_start, t_end = self.visible_time_range()
+        span = max(t_end - t_start, 1.0 / FS_HZ)
+        placed = []
+        fallbacks = (t_start + 0.25 * span, t_start + 0.50 * span)
+        for value, fallback in zip(positions, fallbacks, strict=True):
+            if value < t_start or value > t_end:
+                placed.append(fallback)
+            else:
+                placed.append(value)
+        self._cursor_updating = True
+        try:
+            self.time_cursor_a.setValue(placed[0])
+            self.time_cursor_b.setValue(placed[1])
+        finally:
+            self._cursor_updating = False
+        self._snap_time_cursors()
+        self._update_time_cursor_readout()
+
     def _keep_time_cursors_visible(self) -> None:
         if self._time_axis.size == 0:
             return
-        t_start = float(self._time_axis[0])
-        t_end = float(self._time_axis[-1])
-        span = max(t_end - t_start, 1.0 / FS_HZ)
+        self._place_time_cursors(
+            (float(self.time_cursor_a.value()), float(self.time_cursor_b.value()))
+        )
+
+    def _keep_frequency_cursors_visible(self) -> None:
+        if self._spectrum_frequencies.size == 0:
+            return
+        x_range = self.frequency_plot.getViewBox().viewRange()[0]
+        start = float(x_range[0])
+        end = float(x_range[1])
+        span = max(end - start, 1.0)
         targets = (
-            (self.time_cursor_a, t_start + 0.25 * span),
-            (self.time_cursor_b, t_start + 0.50 * span),
+            (self.frequency_cursor_a, start + 0.25 * span),
+            (self.frequency_cursor_b, start + 0.75 * span),
         )
         self._cursor_updating = True
         try:
             for cursor, fallback in targets:
                 value = float(cursor.value())
-                if value < t_start or value > t_end:
+                if value < start or value > end:
                     cursor.setValue(fallback)
         finally:
             self._cursor_updating = False
+        self._snap_frequency_cursors()
+        self._update_frequency_cursor_readout()
 
     def _snap_time_cursors(self) -> None:
         if self._time_axis.size == 0:
@@ -976,7 +1111,7 @@ class MainWindow(QMainWindow):
         )
 
     def apply_experiment(self, experiment: Experiment) -> None:
-        """Replace the current controls, restore view and cursors, and reopen 0 to 1 s."""
+        """Replace the current controls, restore view and cursors, and apply the initial time zoom."""
         self.composite = composite_from_experiment(experiment)
         self.filter_params = copy_filter(experiment.filter)
         self.combine_selector.blockSignals(True)
@@ -988,10 +1123,18 @@ class MainWindow(QMainWindow):
         self.view_selector.setCurrentText(experiment.analyzer_view)
         self.view_selector.blockSignals(False)
         self.view_stack.setCurrentIndex(self.view_selector.currentIndex())
-        self.set_time_range(0.0, DURATION_S)
+        self._shown_views.clear()
+        self._occupied_x.clear()
+        self._applied_x.clear()
+        self._zoom_basis.clear()
+        self._apply_initial_time_zoom()
+        self.refresh()
         self._restore_cursors(experiment.cursors)
+        self._place_time_cursors((experiment.cursors.time_a, experiment.cursors.time_b))
         self._active_experiment_name = experiment.name
         self._update_view_note()
+        self._autozoom_visible_view(force=True)
+        self._shown_views.add(self.view_selector.currentText())
 
     def _restore_cursors(self, cursors: CursorPositions) -> None:
         self._cursor_updating = True

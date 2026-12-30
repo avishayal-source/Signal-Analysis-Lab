@@ -113,14 +113,17 @@ NOISE_NOTE = (
 
 PLOT_NOTE = (
     "This plot shows the sampled signal: amplitude versus time. Scroll or pan left "
-    "or right and the waveform continues at 1000 Hz. The gray trace is the filter "
-    "input. The light trace is the filter output that the analyzer measures."
+    "or right and the waveform continues at 1000 Hz. The opening window shows a "
+    "readable stretch of a periodic wave, or the part of the record where a pulse "
+    "or decay is present. The gray trace is the filter input. The light trace is "
+    "the filter output that the analyzer measures."
 )
 
 FREQUENCY_NOTE = (
     "This view is the FFT spectrum of the samples currently shown in the time window. "
     "The gray trace is the filter input. The red trace is the filter output. "
-    "The horizontal axis is frequency in hertz, from 0 to half the sample rate."
+    "The horizontal axis is frequency in hertz. The view opens on the band that "
+    "contains the signal energy, with a small margin."
 )
 
 SOURCE_COLORS = ("#1f77b4", "#ff7f0e", "#2ca02c", "#9467bd")
@@ -272,12 +275,14 @@ BYPASS_NOTE = (
 
 MAGNITUDE_NOTE = (
     "Magnitude response shows how strongly the current filter passes each frequency. "
-    "A value near 1 means that frequency is kept. A value near 0 means it is removed."
+    "A value near 1 means that frequency is kept. A value near 0 means it is removed. "
+    "A narrow filter opens zoomed to the transition and the nearby pass and stop bands."
 )
 
 PHASE_NOTE = (
     "Phase response shows the phase shift, in radians, that the current filter "
-    "applies at each frequency. Bypass has phase 0."
+    "applies at each frequency. Bypass has phase 0. The frequency axis follows the "
+    "same zoom as the magnitude response."
 )
 
 RESPONSE_UNAVAILABLE_NOTE = (

@@ -4,7 +4,7 @@ Desktop teaching app for undergraduate signals. The lab builds one or more indep
 
 Waveforms are sine, square, triangle, sawtooth, noise, linear chirp, pulse train, exponential decay, Gaussian pulse, and damped sinusoid. Each source has its own parameters and an enable control. A Fourier series view is available when one enabled source is periodic.
 
-The chain is generator → filter → analyzer. Sample rate is fixed at 1000 Hz. On launch and after Reset the time window is 0 to 1 s with 1000 samples. Scrolling or panning the time plot regenerates the signal for the visible range, including times before 0 and after 1 s. Measurements and cursors describe the filter output in the visible time window.
+The chain is generator → filter → analyzer. Sample rate is fixed at 1000 Hz. On launch and after Reset the default teaching window is 0 to 1 s with 1000 samples when that span is a good fit. Auto zoom may open a shorter or longer initial window. Scrolling or panning the time plot regenerates the signal for the visible range, including times before 0 and after 1 s. Measurements and cursors describe the filter output in the visible time window.
 
 ## License
 
@@ -45,7 +45,11 @@ py -3 -m signal_lab
 
 Each source has a waveform list and live controls. Enable or disable a source, then choose **add**, **subtract**, or **multiply**. Up to four sources can be used. Periodic waves use amplitude, frequency, and phase. Noise uses amplitude and a seed. A chirp uses start frequency, end frequency, amplitude, and phase. A pulse train uses repeat rate, duty cycle, amplitude, and phase. Exponential decay uses amplitude and decay rate. A Gaussian pulse uses amplitude, center, and width. A damped sinusoid uses amplitude, frequency, phase, and decay rate.
 
-The time and frequency plots draw a colored trace for each enabled source, a gray input trace for the composite generator signal, and a separate output trace after the filter. Use the Analyzer view list to switch among **Time domain**, **Frequency domain**, **Fourier series**, **Magnitude response**, and **Phase response**. **Reset** restores one enabled 5 Hz sine, a second disabled source, bypass filtering, and the 0 to 1 s time window.
+The time and frequency plots draw a colored trace for each enabled source, a gray input trace for the composite generator signal, and a separate output trace after the filter. Use the Analyzer view list to switch among **Time domain**, **Frequency domain**, **Fourier series**, **Magnitude response**, and **Phase response**. **Reset** restores one enabled 5 Hz sine, a second disabled source, bypass filtering, and the initial time zoom for that sine.
+
+On launch, Reset, and Load, the time plot opens on a readable window: 0 to 1 s when that span already shows a few cycles, a shorter or longer span when a periodic wave would otherwise be a crowd or a fragment, and the occupied interval for a Gaussian pulse, exponential decay, or damped sinusoid. After that opening zoom, scrolling still continues the signal before 0 and after 1 s, and a later refresh does not snap the time axis back.
+
+The frequency, Fourier, magnitude, and phase plots open zoomed to the occupied band, with a small margin. A 5 Hz sine spectrum is shown around that peak rather than across the whole 0 to 500 Hz axis. A narrow filter response is shown around its transition. Bypass stays on the full band. Broadband signals such as noise may still use most of the band. Manual pan or zoom is kept while the occupied band stays about the same. A large change, such as a new source frequency, applies auto zoom again.
 
 The analyzer also shows measurements of the filtered output and two draggable cursors on the time plot and on the frequency plot.
 
@@ -53,7 +57,7 @@ The analyzer also shows measurements of the filtered output and two draggable cu
 
 The Experiments panel saves the current lab state: sources and seeds, combine mode, sampling settings, filter settings, analyzer view, and cursor positions. Saved experiments live in a SQLite file in the standard user data folder for the app, not in the git repository. On Linux that folder is typically `~/.local/share/Signal Analysis Lab/` when Qt reports the application data location, or the same folder name under the platform user-data directory.
 
-Load restores the controls, view, and cursors, then reopens the time plot on 0 to 1 second. The visible scroll window is not stored as the restored view. **Export CSV** writes the samples currently visible in the time plot: time, each enabled source, the composite input, and the filter output.
+Load restores the controls, view, and cursors, then applies the same initial time zoom used on launch. Samples are regenerated from the restored controls; the previous scroll window is not stored. **Export CSV** writes the samples currently visible in the time plot: time, each enabled source, the composite input, and the filter output.
 
 **Import JSON** rejects an invalid file as a whole and leaves the database unchanged. Unknown waveforms, unknown filter types, missing fields, wrong types, out-of-range values, and more than four sources are rejected.
 
@@ -87,6 +91,8 @@ The filter is applied to the composite generator output. The analyzer input is t
 Filters start from zero initial conditions. Before filtering the visible samples, the lab generates a short lead-in before the visible window, filters that longer record, and then discards the lead-in. The start of the view is therefore not only the startup transient. Bypass uses no lead-in.
 
 Filter design uses numpy only. SciPy is not required.
+
+Magnitude and phase response plots use the same frequency zoom. Bypass stays on 0 to 500 Hz.
 
 ## Measurement definitions
 
