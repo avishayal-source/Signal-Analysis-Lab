@@ -8,6 +8,9 @@ import math
 FS_HZ = 1000.0
 DURATION_S = 1.0
 N_SAMPLES = int(round(FS_HZ * DURATION_S))  # 1000
+NYQUIST_HZ = FS_HZ / 2.0
+MAX_VIEW_SAMPLES = 20000
+CHIRP_SWEEP_S = 1.0
 
 # Generator defaults and ranges (spec section 6.3).
 AMPLITUDE_DEFAULT = 1.0
@@ -109,14 +112,15 @@ NOISE_NOTE = (
 )
 
 PLOT_NOTE = (
-    "This plot shows the sampled signal for each enabled source and for the composite: "
-    "amplitude versus time. The sample rate is 1000 Hz, so there are 1000 samples in 1 second."
+    "This plot shows the sampled signal: amplitude versus time. Scroll or pan left "
+    "or right and the waveform continues at 1000 Hz. The gray trace is the filter "
+    "input. The light trace is the filter output that the analyzer measures."
 )
 
 FREQUENCY_NOTE = (
-    "This view is the FFT spectrum of each enabled source and of the composite signal. "
-    "The horizontal axis is frequency in hertz, from 0 to half the sample rate. "
-    "Magnitude is scaled so a sine on an FFT bin shows a peak near its amplitude."
+    "This view is the FFT spectrum of the samples currently shown in the time window. "
+    "The gray trace is the filter input. The red trace is the filter output. "
+    "The horizontal axis is frequency in hertz, from 0 to half the sample rate."
 )
 
 SOURCE_COLORS = ("#1f77b4", "#ff7f0e", "#2ca02c", "#9467bd")
@@ -135,7 +139,8 @@ FOURIER_UNAVAILABLE_NOTE = (
 
 CHIRP_NOTE = (
     "A linear chirp starts at one frequency and moves steadily to an end frequency "
-    "across the 1 second record. The FFT shows energy spread across that band."
+    "over 1 second. Scrolling keeps that same sweep rate, so the frequency continues "
+    "past the launch window. The FFT shows energy spread across the visible band."
 )
 
 PULSE_NOTE = (
@@ -167,21 +172,117 @@ COMPOSITE_NOTE = (
 VIEW_TIME = "Time domain"
 VIEW_FREQUENCY = "Frequency domain"
 VIEW_FOURIER = "Fourier series"
+VIEW_MAGNITUDE = "Magnitude response"
+VIEW_PHASE = "Phase response"
+
+FILTER_BYPASS = "bypass"
+FILTER_MOVING_AVERAGE = "moving average"
+FILTER_FIR = "FIR window"
+FILTER_BUTTERWORTH = "Butterworth"
+FILTER_TYPES = (
+    FILTER_BYPASS,
+    FILTER_MOVING_AVERAGE,
+    FILTER_FIR,
+    FILTER_BUTTERWORTH,
+)
+FILTER_TYPE_DEFAULT = FILTER_BYPASS
+
+RESPONSE_LOWPASS = "low-pass"
+RESPONSE_HIGHPASS = "high-pass"
+RESPONSE_BANDPASS = "band-pass"
+RESPONSE_BANDSTOP = "band-stop"
+RESPONSE_TYPES = (
+    RESPONSE_LOWPASS,
+    RESPONSE_HIGHPASS,
+    RESPONSE_BANDPASS,
+    RESPONSE_BANDSTOP,
+)
+RESPONSE_DEFAULT = RESPONSE_LOWPASS
+
+WINDOW_RECTANGULAR = "rectangular"
+WINDOW_HANN = "Hann"
+WINDOW_HAMMING = "Hamming"
+FIR_WINDOWS = (WINDOW_RECTANGULAR, WINDOW_HANN, WINDOW_HAMMING)
+FIR_WINDOW_DEFAULT = WINDOW_HAMMING
+
+CUTOFF_DEFAULT = 40.0
+CUTOFF_MIN = 1.0
+CUTOFF_MAX = 490.0
+CUTOFF_STEP = 1.0
+BAND_LOW_DEFAULT = 20.0
+BAND_HIGH_DEFAULT = 80.0
+BAND_EDGE_MIN_GAP = 1.0
+
+FIR_LENGTH_DEFAULT = 51
+FIR_LENGTH_MIN = 5
+FIR_LENGTH_MAX = 201
+FIR_LENGTH_STEP = 2
+
+BUTTERWORTH_ORDER_DEFAULT = 4
+BUTTERWORTH_ORDER_MIN = 1
+BUTTERWORTH_ORDER_MAX = 8
+BUTTERWORTH_ORDER_STEP = 1
+
+MOVING_AVERAGE_LENGTH_DEFAULT = 11
+MOVING_AVERAGE_LENGTH_MIN = 1
+MOVING_AVERAGE_LENGTH_MAX = 101
+MOVING_AVERAGE_LENGTH_STEP = 1
+
+FILTER_LEAD_IN_MIN = 256
+FILTER_LEAD_IN_MAX = 4000
+
+INPUT_COLOR = "#bbbbbb"
+OUTPUT_COLOR = "#f2f2f2"
+MAGNITUDE_COLOR = "#ff7f0e"
+PHASE_COLOR = "#17becf"
 
 TIME_MEASUREMENT_NOTE = (
+    "Measurements use the filter output currently shown in the time window. "
     "Mean is the average sample. RMS is the square root of the mean square. "
     "Energy is the sum of squares. Crest factor is peak / RMS."
 )
 
 FREQUENCY_MEASUREMENT_NOTE = (
+    "Frequency measurements use the filter output in the visible time window. "
     "Dominant frequency is the strongest non-DC FFT bin. Harmonics use one periodic "
     "source frequency when available; otherwise the dominant frequency. THD compares "
     "higher harmonics with the fundamental."
 )
 
 CURSOR_NOTE = (
-    "Drag cursors A and B. Readouts use the nearest sample or FFT bin. "
-    "Delta is B minus A."
+    "Drag cursors A and B. Readouts use the nearest visible sample or FFT bin of "
+    "the filter output. Delta is B minus A."
+)
+
+FILTER_NOTE = (
+    "The filter stage shapes the composite generator output. Bypass leaves the "
+    "signal unchanged. A moving average is a low-pass smoother. FIR and Butterworth "
+    "filters can be low-pass, high-pass, band-pass, or band-stop."
+)
+
+MOVING_AVERAGE_NOTE = (
+    "A moving average replaces each sample with the mean of the last few samples. "
+    "It is a low-pass smoother. High-pass, band-pass, and band-stop do not apply."
+)
+
+BYPASS_NOTE = (
+    "Bypass is pass-through: the filter output equals the composite input. "
+    "Magnitude is 1 and phase is 0 at every frequency."
+)
+
+MAGNITUDE_NOTE = (
+    "Magnitude response shows how strongly the current filter passes each frequency. "
+    "A value near 1 means that frequency is kept. A value near 0 means it is removed."
+)
+
+PHASE_NOTE = (
+    "Phase response shows the phase shift, in radians, that the current filter "
+    "applies at each frequency. Bypass has phase 0."
+)
+
+RESPONSE_UNAVAILABLE_NOTE = (
+    "This filter type does not use that response. Choose FIR or Butterworth to "
+    "select high-pass, band-pass, or band-stop."
 )
 
 TIME_CURSOR_A_POS = 0.20

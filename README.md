@@ -1,10 +1,10 @@
 # Signal Analysis Lab
 
-Desktop teaching app for undergraduate signals. The lab builds one or more independent sources, combines them by addition, subtraction, or multiplication, passes the result through the distortion block, and shows each enabled source and the composite in the time domain and the FFT frequency domain.
+Desktop teaching app for undergraduate signals. The lab builds one or more independent sources, combines them by addition, subtraction, or multiplication, passes the result through a filter stage, and shows the filter input and output in the time domain and the FFT frequency domain.
 
 Waveforms are sine, square, triangle, sawtooth, noise, linear chirp, pulse train, exponential decay, Gaussian pulse, and damped sinusoid. Each source has its own parameters and an enable control. A Fourier series view is available when one enabled source is periodic.
 
-The chain is generator → distortion pass-through → analyzer. Sample rate is fixed at 1000 Hz, duration at 1.0 s, and the record length at 1000 samples. Measurements and cursors always describe the composite analyzer input.
+The chain is generator → filter → analyzer. Sample rate is fixed at 1000 Hz. On launch and after Reset the time window is 0 to 1 s with 1000 samples. Scrolling or panning the time plot regenerates the signal for the visible range, including times before 0 and after 1 s. Measurements and cursors describe the filter output in the visible time window.
 
 ## License
 
@@ -45,13 +45,44 @@ py -3 -m signal_lab
 
 Each source has a waveform list and live controls. Enable or disable a source, then choose **add**, **subtract**, or **multiply**. Up to four sources can be used. Periodic waves use amplitude, frequency, and phase. Noise uses amplitude and a seed. A chirp uses start frequency, end frequency, amplitude, and phase. A pulse train uses repeat rate, duty cycle, amplitude, and phase. Exponential decay uses amplitude and decay rate. A Gaussian pulse uses amplitude, center, and width. A damped sinusoid uses amplitude, frequency, phase, and decay rate.
 
-The time and frequency plots draw a colored trace for each enabled source and a separate composite trace. Use the Analyzer view list to switch among **Time domain**, **Frequency domain**, and **Fourier series**. **Reset** restores one enabled 5 Hz sine and a second disabled source.
+The time and frequency plots draw a colored trace for each enabled source, a gray input trace for the composite generator signal, and a separate output trace after the filter. Use the Analyzer view list to switch among **Time domain**, **Frequency domain**, **Fourier series**, **Magnitude response**, and **Phase response**. **Reset** restores one enabled 5 Hz sine, a second disabled source, bypass filtering, and the 0 to 1 s time window.
 
-The analyzer also shows measurements of the composite signal and two draggable cursors on the time plot and on the frequency plot.
+The analyzer also shows measurements of the filtered output and two draggable cursors on the time plot and on the frequency plot.
+
+## Time scrolling
+
+The sample clock stays at 1000 Hz. When the time plot is panned or zoomed, the lab evaluates each waveform at the absolute sample times `t = n / 1000` that cover the visible window.
+
+- Periodic waves keep the same formula at the new times, so a sine continues without restarting.
+- Noise is a deterministic function of the seed and the integer sample index. Scrolling back to the same time redraws the same samples, including times before 0.
+- Chirp, exponential decay, Gaussian pulse, and damped sinusoid keep their defining formulas at the requested times.
+- A chirp keeps the same start frequency, end frequency, and 1 second sweep rate. Instantaneous frequency is `f(t) = f_start + (f_end - f_start) * t / 1 s`, including times outside 0 to 1 s.
+- Frequency plots, Fourier series, measurements, and cursors use the samples currently shown in the time window, so the readouts match the screen.
+
+A very wide zoom is limited to 20000 samples so the window stays responsive.
+
+## Filters
+
+The middle block is a filter stage. **Bypass** is pass-through and keeps the previous behavior.
+
+| Filter | Responses | Main controls | Defaults |
+| --- | --- | --- | --- |
+| Bypass | none | none | selected on launch and Reset |
+| Moving average | low-pass only | length 1 to 101 | length 11 |
+| FIR window method | low-pass, high-pass, band-pass, band-stop | cutoff or band edges, length 5 to 201, window rectangular / Hann / Hamming | low-pass, 40 Hz, length 51, Hamming |
+| Butterworth IIR | low-pass, high-pass, band-pass, band-stop | cutoff or band edges, order 1 to 8 | low-pass, 40 Hz, order 4 |
+
+Cutoff and band edges stay between 1 Hz and 490 Hz, below the 500 Hz Nyquist frequency. Band edges default to 20 Hz and 80 Hz. A moving average is a low-pass smoother; high-pass, band-pass, and band-stop are hidden or disabled for that type, and the window says so.
+
+The filter is applied to the composite generator output. The analyzer input is the filter output. Time and frequency comparison plots show both input and output. Magnitude and phase responses are plotted from 0 to 500 Hz.
+
+Filters start from zero initial conditions. Before filtering the visible samples, the lab generates a short lead-in before the visible window, filters that longer record, and then discards the lead-in. The start of the view is therefore not only the startup transient. Bypass uses no lead-in.
+
+Filter design uses numpy only. SciPy is not required.
 
 ## Measurement definitions
 
-Time-domain values use the sampled composite sequence `x[n]`, `n = 0 .. N-1`:
+Time-domain values use the sampled filter-output sequence currently shown in the time window:
 
 - **Mean:** `(1/N) * sum x[n]`
 - **RMS:** `sqrt( (1/N) * sum x[n]^2 )`
@@ -60,7 +91,7 @@ Time-domain values use the sampled composite sequence `x[n]`, `n = 0 .. N-1`:
 - **Energy:** `sum x[n]^2`, the discrete-time energy of the finite record
 - **Crest factor:** `max(|x[n]|) / RMS`. If RMS is 0, crest factor is undefined.
 
-Frequency-domain values use the existing single-sided FFT magnitude of the composite:
+Frequency-domain values use the existing single-sided FFT magnitude of the visible filter output:
 
 - **Dominant frequency:** frequency of the largest non-DC magnitude bin. If the signal is all zeros, dominant frequency is not applicable.
 - **Spectral peaks:** local maxima whose magnitude is at least 5% of the dominant peak, keeping the strongest 8 peaks and sorting them by magnitude. Each peak lists frequency and magnitude.

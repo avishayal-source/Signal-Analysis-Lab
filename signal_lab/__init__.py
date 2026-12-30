@@ -1,3 +1,3 @@
-"""Signal Analysis Lab — composite generator with time, frequency, Fourier series, and measurements."""
+"""Signal Analysis Lab — composite generator, filter stage, time scrolling, and analyzer views."""
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
