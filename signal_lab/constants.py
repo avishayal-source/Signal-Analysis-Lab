@@ -120,7 +120,7 @@ FREQUENCY_NOTE = (
 )
 
 SOURCE_COLORS = ("#1f77b4", "#ff7f0e", "#2ca02c", "#9467bd")
-COMPOSITE_COLOR = "#111111"
+COMPOSITE_COLOR = "#f2f2f2"
 
 FOURIER_NOTE = (
     "Fourier series describes a periodic signal by harmonics of its fundamental. "
@@ -167,3 +167,28 @@ COMPOSITE_NOTE = (
 VIEW_TIME = "Time domain"
 VIEW_FREQUENCY = "Frequency domain"
 VIEW_FOURIER = "Fourier series"
+
+TIME_MEASUREMENT_NOTE = (
+    "Mean is the average sample. RMS is the square root of the mean square. "
+    "Energy is the sum of squares. Crest factor is peak / RMS."
+)
+
+FREQUENCY_MEASUREMENT_NOTE = (
+    "Dominant frequency is the strongest non-DC FFT bin. Harmonics use one periodic "
+    "source frequency when available; otherwise the dominant frequency. THD compares "
+    "higher harmonics with the fundamental."
+)
+
+CURSOR_NOTE = (
+    "Drag cursors A and B. Readouts use the nearest sample or FFT bin. "
+    "Delta is B minus A."
+)
+
+TIME_CURSOR_A_POS = 0.20
+TIME_CURSOR_B_POS = 0.40
+FREQUENCY_CURSOR_A_POS = 5.0
+FREQUENCY_CURSOR_B_POS = 50.0
+TIME_CURSOR_A_COLOR = "#e377c2"
+TIME_CURSOR_B_COLOR = "#17becf"
+FREQUENCY_CURSOR_A_COLOR = "#e377c2"
+FREQUENCY_CURSOR_B_COLOR = "#17becf"
