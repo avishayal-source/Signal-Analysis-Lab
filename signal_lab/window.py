@@ -1,4 +1,4 @@
-"""Main window: generator controls, pass-through chain, and analyzer views."""
+"""Main window: composite generator controls, pass-through chain, and analyzer views."""
 
 from __future__ import annotations
 
@@ -7,179 +7,72 @@ import pyqtgraph as pg
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox,
-    QDoubleSpinBox,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QMainWindow,
     QPushButton,
-    QSlider,
-    QSpinBox,
+    QScrollArea,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from signal_lab.chain import run_chain
+from signal_lab.chain import run_composite
 from signal_lab.constants import (
-    AMPLITUDE_DEFAULT,
-    AMPLITUDE_MAX,
-    AMPLITUDE_MIN,
-    AMPLITUDE_STEP,
     APP_TITLE,
-    DISPLAY_DECIMALS,
+    CHIRP_NOTE,
+    COMPOSITE_COLOR,
+    COMPOSITE_NOTE,
+    DAMPED_NOTE,
+    DECAY_NOTE,
     DURATION_S,
     FOURIER_NOTE,
     FOURIER_UNAVAILABLE_NOTE,
-    FREQUENCY_DEFAULT,
-    FREQUENCY_MAX,
-    FREQUENCY_MIN,
     FREQUENCY_NOTE,
-    FREQUENCY_STEP,
     FS_HZ,
+    GAUSSIAN_NOTE,
     GENERATOR_NOTE,
+    MAX_SOURCES,
     N_SAMPLES,
     NOISE_NOTE,
-    PHASE_DEFAULT,
-    PHASE_DISPLAY_DECIMALS,
-    PHASE_MAX,
-    PHASE_MIN,
-    PHASE_STEP,
     PLOT_NOTE,
-    SEED_DEFAULT,
-    SEED_MAX,
-    SEED_MIN,
+    PULSE_NOTE,
+    SOURCE_COLORS,
     VIEW_FOURIER,
     VIEW_FREQUENCY,
     VIEW_TIME,
-    WAVEFORM_DEFAULT,
+    WAVEFORM_CHIRP,
+    WAVEFORM_DAMPED,
+    WAVEFORM_DECAY,
+    WAVEFORM_GAUSSIAN,
     WAVEFORM_NOISE,
-    WAVEFORMS,
+    WAVEFORM_PULSE,
     Y_MARGIN_FRACTION,
     ZERO_AMPLITUDE_Y_MAX,
     ZERO_AMPLITUDE_Y_MIN,
 )
 from signal_lab.fourier_series import harmonic_amplitudes
-from signal_lab.parameters import GeneratorParameters, apply_numeric_input, clamp
+from signal_lab.parameter_row import ParameterRow
+from signal_lab.parameters import CompositeParameters, GeneratorParameters, default_source
+from signal_lab.source_editor import SourceEditor
 from signal_lab.spectrum import single_sided_spectrum
-
-
-def _slider_ticks(minimum: float, maximum: float, step: float) -> int:
-    return int(round((maximum - minimum) / step))
-
-
-class ParameterRow:
-    """Slider and numeric field kept in sync for one generator parameter."""
-
-    def __init__(
-        self,
-        label: str,
-        minimum: float,
-        maximum: float,
-        step: float,
-        default: float,
-        decimals: int,
-        suffix: str = "",
-    ) -> None:
-        self.minimum = minimum
-        self.maximum = maximum
-        self.step = step
-        self.previous = default
-
-        self.slider = QSlider(Qt.Orientation.Horizontal)
-        self.slider.setMinimum(0)
-        self.slider.setMaximum(_slider_ticks(minimum, maximum, step))
-        self.slider.setSingleStep(1)
-        self.slider.setPageStep(max(1, _slider_ticks(minimum, maximum, step) // 20))
-
-        self.spin = QDoubleSpinBox()
-        self.spin.setDecimals(decimals)
-        self.spin.setRange(minimum, maximum)
-        self.spin.setSingleStep(step)
-        self.spin.setKeyboardTracking(False)
-        if suffix:
-            self.spin.setSuffix(suffix)
-
-        self.label = QLabel(label)
-        self.set_value(default, emit=False)
-
-    def slider_to_value(self, tick: int) -> float:
-        maximum_tick = self.slider.maximum()
-        if tick <= 0:
-            return self.minimum
-        if tick >= maximum_tick:
-            return self.maximum
-        span = self.maximum - self.minimum
-        raw = self.minimum + (tick / maximum_tick) * span
-        snapped = self.minimum + round((raw - self.minimum) / self.step) * self.step
-        return clamp(snapped, self.minimum, self.maximum)
-
-    def value_to_slider(self, value: float) -> int:
-        clamped = clamp(value, self.minimum, self.maximum)
-        span = self.maximum - self.minimum
-        if span == 0:
-            return 0
-        tick = int(round((clamped - self.minimum) / span * self.slider.maximum()))
-        return max(0, min(self.slider.maximum(), tick))
-
-    def value(self) -> float:
-        return self.previous
-
-    def set_value(self, value: float, emit: bool = True) -> None:
-        clamped = clamp(value, self.minimum, self.maximum)
-        self.previous = clamped
-        self.slider.blockSignals(True)
-        self.spin.blockSignals(True)
-        self.slider.setValue(self.value_to_slider(clamped))
-        self.spin.setValue(clamped)
-        self.slider.blockSignals(False)
-        self.spin.blockSignals(False)
-        if emit:
-            self.previous = clamped
 
 
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle(APP_TITLE)
-        self.resize(1100, 640)
+        self.resize(1420, 900)
 
-        self.params = GeneratorParameters()
+        self.composite = CompositeParameters()
+        self.source_editors: list[SourceEditor] = []
 
-        self.waveform_selector = QComboBox()
-        self.waveform_selector.addItems(list(WAVEFORMS))
-
-        self.amplitude = ParameterRow(
-            "Amplitude",
-            AMPLITUDE_MIN,
-            AMPLITUDE_MAX,
-            AMPLITUDE_STEP,
-            AMPLITUDE_DEFAULT,
-            DISPLAY_DECIMALS,
-        )
-        self.frequency = ParameterRow(
-            "Frequency",
-            FREQUENCY_MIN,
-            FREQUENCY_MAX,
-            FREQUENCY_STEP,
-            FREQUENCY_DEFAULT,
-            DISPLAY_DECIMALS,
-            suffix=" Hz",
-        )
-        self.phase = ParameterRow(
-            "Phase",
-            PHASE_MIN,
-            PHASE_MAX,
-            PHASE_STEP,
-            PHASE_DEFAULT,
-            PHASE_DISPLAY_DECIMALS,
-            suffix=" rad",
-        )
-        self.seed_spin = QSpinBox()
-        self.seed_spin.setRange(SEED_MIN, SEED_MAX)
-        self.seed_spin.setValue(SEED_DEFAULT)
-        self.seed_label = QLabel("Seed")
+        self.combine_selector = QComboBox()
+        self.combine_selector.addItems(["add", "subtract", "multiply"])
+        self.add_source_button = QPushButton("Add source")
+        self.remove_source_button = QPushButton("Remove source")
 
         self.generator_note = QLabel()
         self.generator_note.setWordWrap(True)
@@ -190,9 +83,15 @@ class MainWindow(QMainWindow):
         self.plot.setTitle("Time domain")
         self.plot.setLabel("bottom", "Time (s)")
         self.plot.setLabel("left", "Amplitude")
+        self.plot.getAxis("left").enableAutoSIPrefix(False)
         self.plot.showGrid(x=True, y=True, alpha=0.3)
         self.plot.setXRange(0.0, DURATION_S, padding=0)
-        self.curve = self.plot.plot(pen=pg.mkPen(color="#1f77b4", width=2))
+        self.time_legend = self.plot.addLegend(offset=(8, 8))
+        self.source_curves = [
+            self.plot.plot(pen=pg.mkPen(color=color, width=1.5))
+            for color in SOURCE_COLORS
+        ]
+        self.curve = self.plot.plot(pen=pg.mkPen(color=COMPOSITE_COLOR, width=2.5))
 
         self.frequency_plot = pg.PlotWidget()
         self.frequency_plot.setTitle("Frequency domain")
@@ -201,7 +100,14 @@ class MainWindow(QMainWindow):
         self.frequency_plot.getAxis("left").enableAutoSIPrefix(False)
         self.frequency_plot.showGrid(x=True, y=True, alpha=0.3)
         self.frequency_plot.setXRange(0.0, FS_HZ / 2.0, padding=0)
-        self.spectrum_curve = self.frequency_plot.plot(pen=pg.mkPen(color="#d62728", width=2))
+        self.frequency_legend = self.frequency_plot.addLegend(offset=(8, 8))
+        self.source_spectra = [
+            self.frequency_plot.plot(pen=pg.mkPen(color=color, width=1.5))
+            for color in SOURCE_COLORS
+        ]
+        self.spectrum_curve = self.frequency_plot.plot(
+            pen=pg.mkPen(color="#d62728", width=2.5)
+        )
 
         self.fourier_plot = pg.PlotWidget()
         self.fourier_plot.setTitle("Fourier series")
@@ -226,23 +132,74 @@ class MainWindow(QMainWindow):
         self.view_selector.addItems([VIEW_TIME, VIEW_FREQUENCY, VIEW_FOURIER])
 
         self.reset_button = QPushButton("Reset")
+        self.source_holder = QWidget()
+        self.source_layout = QVBoxLayout(self.source_holder)
+        self.source_layout.setContentsMargins(0, 0, 0, 0)
 
+        self._rebuild_source_editors()
         self._build_layout()
         self._connect_controls()
         self.refresh()
 
+    @property
+    def params(self) -> GeneratorParameters:
+        """First source, kept for existing single-source tests."""
+        return self.composite.sources[0]
+
+    @property
+    def waveform_selector(self):
+        return self.source_editors[0].waveform_selector
+
+    @property
+    def amplitude(self) -> ParameterRow:
+        return self.source_editors[0].amplitude
+
+    @property
+    def frequency(self) -> ParameterRow:
+        return self.source_editors[0].frequency
+
+    @property
+    def phase(self) -> ParameterRow:
+        return self.source_editors[0].phase
+
+    @property
+    def seed_spin(self):
+        return self.source_editors[0].seed_spin
+
+    def _rebuild_source_editors(self) -> None:
+        while self.source_layout.count():
+            item = self.source_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        self.source_editors = []
+        for index, params in enumerate(self.composite.sources):
+            editor = SourceEditor(index, params)
+            editor.changed.connect(self.refresh)
+            self.source_layout.addWidget(editor)
+            self.source_editors.append(editor)
+        self.source_layout.addStretch(1)
+        self.add_source_button.setEnabled(len(self.source_editors) < MAX_SOURCES)
+        self.remove_source_button.setEnabled(len(self.source_editors) > 1)
+
     def _build_layout(self) -> None:
         generator_box = QGroupBox("Generator")
         generator_form = QFormLayout()
-        generator_form.addRow("Waveform", self.waveform_selector)
-        for row in (self.amplitude, self.frequency, self.phase):
-            controls = QHBoxLayout()
-            controls.addWidget(row.slider, stretch=3)
-            controls.addWidget(row.spin, stretch=1)
-            generator_form.addRow(row.label, controls)
-        generator_form.addRow(self.seed_label, self.seed_spin)
+        generator_form.addRow("Combine", self.combine_selector)
+        source_buttons = QHBoxLayout()
+        source_buttons.addWidget(self.add_source_button)
+        source_buttons.addWidget(self.remove_source_button)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(self.source_holder)
+        scroll.setMinimumHeight(280)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
         generator_layout = QVBoxLayout()
         generator_layout.addLayout(generator_form)
+        generator_layout.addLayout(source_buttons)
+        generator_layout.addWidget(scroll)
         generator_layout.addWidget(self.generator_note)
         generator_box.setLayout(generator_layout)
 
@@ -265,12 +222,11 @@ class MainWindow(QMainWindow):
         sampling_box.setLayout(sampling_form)
 
         left = QVBoxLayout()
-        left.addWidget(generator_box)
+        left.addWidget(generator_box, stretch=1)
         left.addWidget(distortion_box)
         left.addWidget(analyzer_box)
         left.addWidget(sampling_box)
         left.addWidget(self.reset_button)
-        left.addStretch(1)
 
         right = QVBoxLayout()
         right.addWidget(self.view_stack, stretch=1)
@@ -279,7 +235,8 @@ class MainWindow(QMainWindow):
         root = QHBoxLayout()
         left_widget = QWidget()
         left_widget.setLayout(left)
-        left_widget.setMinimumWidth(360)
+        left_widget.setMinimumWidth(460)
+        left_widget.setMaximumWidth(520)
         right_widget = QWidget()
         right_widget.setLayout(right)
         root.addWidget(left_widget)
@@ -290,113 +247,156 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(container)
 
     def _connect_controls(self) -> None:
-        self.amplitude.slider.valueChanged.connect(
-            lambda tick: self._on_slider(self.amplitude, tick)
-        )
-        self.frequency.slider.valueChanged.connect(
-            lambda tick: self._on_slider(self.frequency, tick)
-        )
-        self.phase.slider.valueChanged.connect(lambda tick: self._on_slider(self.phase, tick))
-
-        self.amplitude.spin.editingFinished.connect(lambda: self._on_spin_committed(self.amplitude))
-        self.frequency.spin.editingFinished.connect(lambda: self._on_spin_committed(self.frequency))
-        self.phase.spin.editingFinished.connect(lambda: self._on_spin_committed(self.phase))
-
         self.reset_button.clicked.connect(self.reset)
         self.view_selector.currentIndexChanged.connect(self._on_view_changed)
-        self.waveform_selector.currentTextChanged.connect(self._on_waveform_changed)
-        self.seed_spin.valueChanged.connect(self._on_seed_changed)
+        self.combine_selector.currentTextChanged.connect(self._on_combine_changed)
+        self.add_source_button.clicked.connect(self.add_source)
+        self.remove_source_button.clicked.connect(self.remove_source)
 
-    def _on_slider(self, row: ParameterRow, tick: int) -> None:
-        row.set_value(row.slider_to_value(tick), emit=False)
-        self._sync_params_from_rows()
+    def _on_combine_changed(self, mode: str) -> None:
+        self.composite.mode = mode
         self.refresh()
 
-    def _on_spin_committed(self, row: ParameterRow) -> None:
-        # Keyboard tracking is off, so this fires on Enter or focus loss.
-        # QDoubleSpinBox already rejects non-numeric text and restores the last
-        # valid displayed value; values outside the range are clamped here as a
-        # second line of defense, matching the spec.
-        text = row.spin.cleanText()
-        accepted = apply_numeric_input(text, row.previous, row.minimum, row.maximum)
-        row.set_value(accepted, emit=False)
-        self._sync_params_from_rows()
+    def _sync_params_from_editors(self) -> None:
+        self.composite.mode = self.combine_selector.currentText()
+        self.composite.sources = [editor.read_parameters() for editor in self.source_editors]
+        self.composite.clamp_all()
+
+    def add_source(self) -> None:
+        self._sync_params_from_editors()
+        if len(self.composite.sources) >= MAX_SOURCES:
+            return
+        added = default_source(len(self.composite.sources))
+        added.enabled = True
+        self.composite.sources.append(added)
+        self._rebuild_source_editors()
         self.refresh()
 
-    def _on_waveform_changed(self, waveform: str) -> None:
-        self.params.waveform = waveform
-        self._update_generator_controls()
+    def remove_source(self) -> None:
+        self._sync_params_from_editors()
+        if len(self.composite.sources) <= 1:
+            return
+        self.composite.sources.pop()
+        self._rebuild_source_editors()
         self.refresh()
-
-    def _on_seed_changed(self, seed: int) -> None:
-        self.params.seed = seed
-        self.refresh()
-
-    def _update_generator_controls(self) -> None:
-        noise = self.params.waveform == WAVEFORM_NOISE
-        self.frequency.slider.setEnabled(not noise)
-        self.frequency.spin.setEnabled(not noise)
-        self.phase.slider.setEnabled(not noise)
-        self.phase.spin.setEnabled(not noise)
-        self.seed_spin.setEnabled(noise)
-        self.seed_label.setEnabled(noise)
-        self.seed_spin.setVisible(noise)
-        self.seed_label.setVisible(noise)
-
-    def _sync_params_from_rows(self) -> None:
-        self.params.waveform = self.waveform_selector.currentText()
-        self.params.amplitude = self.amplitude.value()
-        self.params.frequency = self.frequency.value()
-        self.params.phase = self.phase.value()
-        self.params.seed = int(self.seed_spin.value())
 
     def reset(self) -> None:
-        self.params.reset()
-        self.waveform_selector.blockSignals(True)
-        self.waveform_selector.setCurrentText(WAVEFORM_DEFAULT)
-        self.waveform_selector.blockSignals(False)
-        self.amplitude.set_value(AMPLITUDE_DEFAULT, emit=False)
-        self.frequency.set_value(FREQUENCY_DEFAULT, emit=False)
-        self.phase.set_value(PHASE_DEFAULT, emit=False)
-        self.seed_spin.blockSignals(True)
-        self.seed_spin.setValue(SEED_DEFAULT)
-        self.seed_spin.blockSignals(False)
-        self._update_generator_controls()
+        self.composite.reset()
+        self.combine_selector.blockSignals(True)
+        self.combine_selector.setCurrentText("add")
+        self.combine_selector.blockSignals(False)
+        self._rebuild_source_editors()
         self.refresh()
 
     def _on_view_changed(self, index: int) -> None:
         self.view_stack.setCurrentIndex(index)
         self._update_view_note()
 
+    def _fourier_source(self) -> GeneratorParameters | None:
+        enabled = self.composite.enabled_sources()
+        if len(enabled) != 1:
+            return None
+        source = enabled[0][1]
+        if source.is_periodic:
+            return source
+        return None
+
     def _update_view_note(self) -> None:
         view = self.view_selector.currentText()
         if view == VIEW_FREQUENCY:
             self.plot_note.setText(FREQUENCY_NOTE)
         elif view == VIEW_FOURIER:
-            if self.params.is_periodic:
+            if self._fourier_source() is not None:
                 self.plot_note.setText(FOURIER_NOTE)
             else:
                 self.plot_note.setText(FOURIER_UNAVAILABLE_NOTE)
         else:
             self.plot_note.setText(PLOT_NOTE)
 
+    def _teaching_note(self) -> str:
+        enabled = self.composite.enabled_sources()
+        if len(enabled) != 1:
+            return COMPOSITE_NOTE
+        waveform = enabled[0][1].waveform
+        if waveform == WAVEFORM_NOISE:
+            return NOISE_NOTE
+        if waveform == WAVEFORM_CHIRP:
+            return CHIRP_NOTE
+        if waveform == WAVEFORM_PULSE:
+            return PULSE_NOTE
+        if waveform == WAVEFORM_DECAY:
+            return DECAY_NOTE
+        if waveform == WAVEFORM_GAUSSIAN:
+            return GAUSSIAN_NOTE
+        if waveform == WAVEFORM_DAMPED:
+            return DAMPED_NOTE
+        return GENERATOR_NOTE
+
     def refresh(self) -> None:
-        self._sync_params_from_rows()
-        record = run_chain(self.params)
-        self.curve.setData(record.t, record.samples)
-        self._update_axes(record.samples)
-        self._update_frequency_view(record)
+        self._sync_params_from_editors()
+        sources, record = run_composite(self.composite)
+        self._update_time_view(sources, record)
+        self._update_frequency_view(sources, record)
         self._update_fourier_view(record)
-        note = NOISE_NOTE if self.params.waveform == WAVEFORM_NOISE else GENERATOR_NOTE
-        self.generator_note.setText(f"{note} {self.params.live_clause()}")
-        self._update_generator_controls()
+        live_bits = []
+        for index, source in self.composite.enabled_sources():
+            live_bits.append(f"S{index + 1} {source.live_clause()}")
+        live = " ".join(live_bits) if live_bits else "Now: no source enabled."
+        mode = self.composite.mode
+        self.generator_note.setText(f"{self._teaching_note()} Combine: {mode}. {live}")
         self._update_view_note()
 
-    def _update_frequency_view(self, record) -> None:
+    def _refresh_legends(self, active_indices: set[int]) -> None:
+        self.time_legend.clear()
+        self.frequency_legend.clear()
+        for index in sorted(active_indices):
+            label = f"Source {index + 1}"
+            self.time_legend.addItem(self.source_curves[index], label)
+            self.frequency_legend.addItem(self.source_spectra[index], label)
+        self.time_legend.addItem(self.curve, "Composite")
+        self.frequency_legend.addItem(self.spectrum_curve, "Composite")
+
+    def _clear_unused_curves(self, active_indices: set[int]) -> None:
+        for index, curve in enumerate(self.source_curves):
+            if index not in active_indices:
+                curve.setData([], [])
+        for index, curve in enumerate(self.source_spectra):
+            if index not in active_indices:
+                curve.setData([], [])
+
+    def _update_time_view(
+        self,
+        sources: list[tuple[int, object]],
+        record,
+    ) -> None:
+        active = set()
+        plotted = [record.samples]
+        for index, source_record in sources:
+            active.add(index)
+            self.source_curves[index].setData(source_record.t, source_record.samples)
+            plotted.append(source_record.samples)
+        self._clear_unused_curves(active)
+        self.curve.setData(record.t, record.samples)
+        self._refresh_legends(active)
+        stacked = np.concatenate(plotted) if plotted else record.samples
+        self._update_axes(stacked)
+
+    def _update_frequency_view(
+        self,
+        sources: list[tuple[int, object]],
+        record,
+    ) -> None:
+        peak = 0.0
+        for index, source_record in sources:
+            frequencies, magnitude = single_sided_spectrum(source_record)
+            self.source_spectra[index].setData(frequencies, magnitude)
+            if magnitude.size:
+                peak = max(peak, float(np.max(magnitude)))
         frequencies, magnitude = single_sided_spectrum(record)
         self.spectrum_curve.setData(frequencies, magnitude)
+        if magnitude.size:
+            peak = max(peak, float(np.max(magnitude)))
         self.frequency_plot.setXRange(0.0, record.fs / 2.0, padding=0)
-        peak = float(np.max(magnitude)) if magnitude.size else 0.0
         if peak <= 0.0:
             self.frequency_plot.setYRange(0.0, 1.0, padding=0)
             return
@@ -407,13 +407,14 @@ class MainWindow(QMainWindow):
             self.fourier_plot.removeItem(line)
         self._fourier_lines.clear()
 
-        if not self.params.is_periodic:
+        source = self._fourier_source()
+        if source is None:
             self.fourier_stems.setData([], [])
             self.fourier_plot.setXRange(0.0, 10.0, padding=0)
             self.fourier_plot.setYRange(0.0, 1.0, padding=0)
             return
 
-        frequencies, amplitudes = harmonic_amplitudes(record, self.params.frequency)
+        frequencies, amplitudes = harmonic_amplitudes(record, source.frequency)
         self.fourier_stems.setData(frequencies, amplitudes)
         for frequency, amplitude in zip(frequencies, amplitudes, strict=True):
             line = self.fourier_plot.plot(
@@ -433,7 +434,7 @@ class MainWindow(QMainWindow):
 
     def _update_axes(self, samples: np.ndarray) -> None:
         self.plot.setXRange(0.0, DURATION_S, padding=0)
-        if self.params.amplitude == 0.0 or np.allclose(samples, 0.0):
+        if samples.size == 0 or np.allclose(samples, 0.0):
             self.plot.setYRange(ZERO_AMPLITUDE_Y_MIN, ZERO_AMPLITUDE_Y_MAX, padding=0)
             return
         peak = float(np.max(np.abs(samples)))
@@ -448,17 +449,16 @@ class MainWindow(QMainWindow):
         waveform: str | None = None,
         seed: int | None = None,
     ) -> None:
-        """Test helper: apply clamped generator values and redraw."""
+        """Test helper: apply clamped generator values to source 1 and redraw."""
+        editor = self.source_editors[0]
+        params = editor.read_parameters()
         if waveform is not None:
-            self.waveform_selector.blockSignals(True)
-            self.waveform_selector.setCurrentText(waveform)
-            self.waveform_selector.blockSignals(False)
-        self.amplitude.set_value(amplitude, emit=False)
-        self.frequency.set_value(frequency, emit=False)
-        self.phase.set_value(phase, emit=False)
+            params.waveform = waveform
+        params.amplitude = amplitude
+        params.frequency = frequency
+        params.phase = phase
         if seed is not None:
-            self.seed_spin.blockSignals(True)
-            self.seed_spin.setValue(seed)
-            self.seed_spin.blockSignals(False)
-        self._sync_params_from_rows()
+            params.seed = seed
+        params.clamp_all()
+        editor.apply_parameters(params)
         self.refresh()
