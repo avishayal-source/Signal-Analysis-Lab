@@ -6,12 +6,13 @@ import sys
 
 from PySide6.QtWidgets import QApplication
 
+from signal_lab.constants import APP_TITLE
 from signal_lab.window import MainWindow
 
 
 def main() -> int:
     app = QApplication(sys.argv)
-    app.setApplicationName("Signal Analysis Lab")
+    app.setApplicationName(APP_TITLE)
     window = MainWindow()
     window.show()
     return app.exec()

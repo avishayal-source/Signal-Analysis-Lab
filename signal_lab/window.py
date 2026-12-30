@@ -6,12 +6,16 @@ import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
+    QFileDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QMainWindow,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QStackedWidget,
@@ -72,6 +76,17 @@ from signal_lab.constants import (
     ZERO_AMPLITUDE_Y_MIN,
 )
 from signal_lab.cursors import pair_readout
+from signal_lab.experiment import (
+    CursorPositions,
+    Experiment,
+    ExperimentError,
+    composite_from_experiment,
+    copy_filter,
+    experiment_from_lab,
+)
+from signal_lab.experiment_csv import visible_samples_csv
+from signal_lab.experiment_panel import ExperimentPanel
+from signal_lab.experiment_store import ExperimentStore
 from signal_lab.filter_editor import FilterEditor
 from signal_lab.filter_parameters import FilterParameters
 from signal_lab.filters import response_of
@@ -89,7 +104,7 @@ from signal_lab.timebase import times_covering
 
 
 class MainWindow(QMainWindow):
-    def __init__(self) -> None:
+    def __init__(self, database_path: str | None = None) -> None:
         super().__init__()
         self.setWindowTitle(APP_TITLE)
         self.resize(1520, 980)
@@ -98,6 +113,10 @@ class MainWindow(QMainWindow):
         self.filter_params = FilterParameters()
         self.source_editors: list[SourceEditor] = []
         self.filter_editor = FilterEditor(self.filter_params)
+        self._database_path = database_path
+        self.experiment_store: ExperimentStore | None = None
+        self.experiment_panel = ExperimentPanel()
+        self._active_experiment_name: str | None = None
         self._setting_range = False
         self._refreshing = False
         self._last_time_indices: tuple[int, int] | None = None
@@ -245,6 +264,8 @@ class MainWindow(QMainWindow):
         self._connect_controls()
         self.refresh()
         self.plot.getViewBox().sigXRangeChanged.connect(self._on_time_x_range_changed)
+        self._ensure_experiment_store()
+        self._refresh_experiment_list()
 
     @property
     def params(self) -> GeneratorParameters:
@@ -328,6 +349,7 @@ class MainWindow(QMainWindow):
         left.addWidget(distortion_box)
         left.addWidget(analyzer_box)
         left.addWidget(sampling_box)
+        left.addWidget(self.experiment_panel)
         left.addWidget(self.reset_button)
 
         right = QVBoxLayout()
@@ -338,11 +360,15 @@ class MainWindow(QMainWindow):
         root = QHBoxLayout()
         left_widget = QWidget()
         left_widget.setLayout(left)
-        left_widget.setMinimumWidth(440)
-        left_widget.setMaximumWidth(500)
+        left_scroll = QScrollArea()
+        left_scroll.setWidgetResizable(True)
+        left_scroll.setWidget(left_widget)
+        left_scroll.setMinimumWidth(440)
+        left_scroll.setMaximumWidth(520)
+        left_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         right_widget = QWidget()
         right_widget.setLayout(right)
-        root.addWidget(left_widget)
+        root.addWidget(left_scroll)
         root.addWidget(right_widget, stretch=1)
 
         container = QWidget()
@@ -356,6 +382,14 @@ class MainWindow(QMainWindow):
         self.add_source_button.clicked.connect(self.add_source)
         self.remove_source_button.clicked.connect(self.remove_source)
         self.filter_editor.changed.connect(self.refresh)
+        self.experiment_panel.save_requested.connect(self.save_experiment)
+        self.experiment_panel.load_requested.connect(self.load_selected_experiment)
+        self.experiment_panel.rename_requested.connect(self.rename_selected_experiment)
+        self.experiment_panel.duplicate_requested.connect(self.duplicate_selected_experiment)
+        self.experiment_panel.delete_requested.connect(self.delete_selected_experiment)
+        self.experiment_panel.import_requested.connect(self.import_experiment_json)
+        self.experiment_panel.export_json_requested.connect(self.export_experiment_json)
+        self.experiment_panel.export_csv_requested.connect(self.export_visible_csv)
         self.time_cursor_a.sigPositionChanged.connect(self._on_time_cursor_moved)
         self.time_cursor_b.sigPositionChanged.connect(self._on_time_cursor_moved)
         self.frequency_cursor_a.sigPositionChanged.connect(self._on_frequency_cursor_moved)
@@ -890,6 +924,298 @@ class MainWindow(QMainWindow):
                 readout.delta_value,
             )
         )
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        if self.experiment_store is not None:
+            self.experiment_store.close()
+            self.experiment_store = None
+        super().closeEvent(event)
+
+    def _ensure_experiment_store(self) -> ExperimentStore:
+        if self.experiment_store is None:
+            app = QApplication.instance()
+            if app is not None and not app.applicationName():
+                app.setApplicationName(APP_TITLE)
+            self.experiment_store = ExperimentStore(self._database_path)
+        return self.experiment_store
+
+    def _refresh_experiment_list(self, selected: str | None = None) -> None:
+        store = self._ensure_experiment_store()
+        names = store.list_names()
+        chosen = selected if selected is not None else self._active_experiment_name
+        self.experiment_panel.set_names(names, chosen)
+
+    def _show_experiment_error(self, message: str) -> None:
+        QMessageBox.warning(self, "Experiment", message)
+
+    def _ask_experiment_name(self, title: str, initial: str = "") -> str | None:
+        name, accepted = QInputDialog.getText(self, title, "Experiment name:", text=initial)
+        if not accepted:
+            return None
+        cleaned = name.strip()
+        if not cleaned:
+            self._show_experiment_error("Experiment name must not be empty.")
+            return None
+        return cleaned
+
+    def capture_experiment(self, name: str) -> Experiment:
+        """Read the current lab controls into a validated experiment record."""
+        self._sync_params_from_editors()
+        self.filter_params = self.filter_editor.read_parameters()
+        return experiment_from_lab(
+            name=name,
+            composite=self.composite,
+            filter_params=self.filter_params,
+            analyzer_view=self.view_selector.currentText(),
+            cursors=CursorPositions(
+                time_a=float(self.time_cursor_a.value()),
+                time_b=float(self.time_cursor_b.value()),
+                frequency_a=float(self.frequency_cursor_a.value()),
+                frequency_b=float(self.frequency_cursor_b.value()),
+            ),
+        )
+
+    def apply_experiment(self, experiment: Experiment) -> None:
+        """Replace the current controls, restore view and cursors, and reopen 0 to 1 s."""
+        self.composite = composite_from_experiment(experiment)
+        self.filter_params = copy_filter(experiment.filter)
+        self.combine_selector.blockSignals(True)
+        self.combine_selector.setCurrentText(self.composite.mode)
+        self.combine_selector.blockSignals(False)
+        self._rebuild_source_editors()
+        self.filter_editor.apply_parameters(self.filter_params)
+        self.view_selector.blockSignals(True)
+        self.view_selector.setCurrentText(experiment.analyzer_view)
+        self.view_selector.blockSignals(False)
+        self.view_stack.setCurrentIndex(self.view_selector.currentIndex())
+        self.set_time_range(0.0, DURATION_S)
+        self._restore_cursors(experiment.cursors)
+        self._active_experiment_name = experiment.name
+        self._update_view_note()
+
+    def _restore_cursors(self, cursors: CursorPositions) -> None:
+        self._cursor_updating = True
+        try:
+            self.time_cursor_a.setValue(cursors.time_a)
+            self.time_cursor_b.setValue(cursors.time_b)
+            self.frequency_cursor_a.setValue(cursors.frequency_a)
+            self.frequency_cursor_b.setValue(cursors.frequency_b)
+        finally:
+            self._cursor_updating = False
+        self._snap_time_cursors()
+        self._snap_frequency_cursors()
+        self._update_time_cursor_readout()
+        self._update_frequency_cursor_readout()
+
+    def save_experiment(self, name: str | None = None) -> None:
+        store = self._ensure_experiment_store()
+        selected = self.experiment_panel.selected_name()
+        interactive = name is None
+        overwrite = False
+        chosen = name
+        if chosen is None:
+            if selected is not None:
+                chosen = selected
+                overwrite = True
+            else:
+                chosen = self._ask_experiment_name("Save experiment")
+                if chosen is None:
+                    return
+        try:
+            experiment = self.capture_experiment(chosen)
+            store.save(experiment, overwrite=overwrite)
+        except ExperimentError as exc:
+            if interactive:
+                self._show_experiment_error(str(exc))
+                return
+            raise
+        self._active_experiment_name = chosen
+        self._refresh_experiment_list(chosen)
+
+    def load_selected_experiment(self, name: str | None = None) -> None:
+        interactive = name is None
+        chosen = name if name is not None else self.experiment_panel.selected_name()
+        if not chosen:
+            if interactive:
+                self._show_experiment_error("Select an experiment to load.")
+                return
+            raise ExperimentError("Select an experiment to load.")
+        try:
+            experiment = self._ensure_experiment_store().get(chosen)
+            self.apply_experiment(experiment)
+        except ExperimentError as exc:
+            if interactive:
+                self._show_experiment_error(str(exc))
+                return
+            raise
+        self._refresh_experiment_list(chosen)
+
+    def rename_selected_experiment(self, new_name: str | None = None) -> None:
+        interactive = new_name is None
+        selected = self.experiment_panel.selected_name()
+        if not selected:
+            if interactive:
+                self._show_experiment_error("Select an experiment to rename.")
+                return
+            raise ExperimentError("Select an experiment to rename.")
+        chosen = new_name if new_name is not None else self._ask_experiment_name(
+            "Rename experiment", selected
+        )
+        if chosen is None:
+            return
+        try:
+            renamed = self._ensure_experiment_store().rename(selected, chosen)
+        except ExperimentError as exc:
+            if interactive:
+                self._show_experiment_error(str(exc))
+                return
+            raise
+        if self._active_experiment_name == selected:
+            self._active_experiment_name = renamed.name
+        self._refresh_experiment_list(renamed.name)
+
+    def duplicate_selected_experiment(self) -> None:
+        selected = self.experiment_panel.selected_name()
+        if not selected:
+            self._show_experiment_error("Select an experiment to duplicate.")
+            return
+        try:
+            copy = self._ensure_experiment_store().duplicate(selected)
+        except ExperimentError as exc:
+            self._show_experiment_error(str(exc))
+            return
+        self._refresh_experiment_list(copy.name)
+
+    def delete_selected_experiment(self, confirm: bool = True) -> None:
+        selected = self.experiment_panel.selected_name()
+        if not selected:
+            if confirm:
+                self._show_experiment_error("Select an experiment to delete.")
+                return
+            raise ExperimentError("Select an experiment to delete.")
+        if confirm:
+            answer = QMessageBox.question(
+                self,
+                "Delete experiment",
+                f"Delete experiment {selected!r}?",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        try:
+            self._ensure_experiment_store().delete(selected)
+        except ExperimentError as exc:
+            if confirm:
+                self._show_experiment_error(str(exc))
+                return
+            raise
+        if self._active_experiment_name == selected:
+            self._active_experiment_name = None
+        self._refresh_experiment_list()
+
+    def import_experiment_json(self, path: str | None = None) -> None:
+        interactive = path is None
+        chosen = path
+        if chosen is None:
+            chosen, _filter = QFileDialog.getOpenFileName(
+                self,
+                "Import experiment JSON",
+                "",
+                "JSON files (*.json);;All files (*)",
+            )
+        if not chosen:
+            return
+        try:
+            with open(chosen, encoding="utf-8") as handle:
+                text = handle.read()
+            experiment = self._ensure_experiment_store().import_json(text)
+        except OSError as exc:
+            message = f"Could not read the JSON file: {exc}"
+            if interactive:
+                self._show_experiment_error(message)
+                return
+            raise ExperimentError(message) from exc
+        except ExperimentError as exc:
+            if interactive:
+                self._show_experiment_error(str(exc))
+                return
+            raise
+        self._refresh_experiment_list(experiment.name)
+
+    def export_experiment_json(self, path: str | None = None) -> None:
+        interactive = path is None
+        selected = self.experiment_panel.selected_name()
+        if not selected:
+            if interactive:
+                self._show_experiment_error("Select an experiment to export.")
+                return
+            raise ExperimentError("Select an experiment to export.")
+        chosen = path
+        if chosen is None:
+            chosen, _filter = QFileDialog.getSaveFileName(
+                self,
+                "Export experiment JSON",
+                f"{selected}.json",
+                "JSON files (*.json);;All files (*)",
+            )
+        if not chosen:
+            return
+        try:
+            text = self._ensure_experiment_store().export_json(selected)
+            with open(chosen, "w", encoding="utf-8") as handle:
+                handle.write(text)
+        except OSError as exc:
+            message = f"Could not write the JSON file: {exc}"
+            if interactive:
+                self._show_experiment_error(message)
+                return
+            raise ExperimentError(message) from exc
+        except ExperimentError as exc:
+            if interactive:
+                self._show_experiment_error(str(exc))
+                return
+            raise
+
+    def visible_csv_text(self) -> str:
+        """CSV of the samples currently drawn in the time plot."""
+        times = [float(value) for value in self._time_axis]
+        sources: list[tuple[int, list[float]]] = []
+        for index, source in self.composite.enabled_sources():
+            curve = self.source_curves[index]
+            samples = curve.yData
+            if samples is None:
+                samples = []
+            sources.append((index, [float(value) for value in samples]))
+        input_samples = self.input_curve.yData
+        output_samples = self.curve.yData
+        if input_samples is None:
+            input_samples = []
+        if output_samples is None:
+            output_samples = []
+        return visible_samples_csv(
+            times,
+            sources,
+            [float(value) for value in input_samples],
+            [float(value) for value in output_samples],
+        )
+
+    def export_visible_csv(self, path: str | None = None) -> None:
+        chosen = path
+        if chosen is None:
+            chosen, _filter = QFileDialog.getSaveFileName(
+                self,
+                "Export visible samples",
+                "visible-samples.csv",
+                "CSV files (*.csv);;All files (*)",
+            )
+        if not chosen:
+            return
+        try:
+            text = self.visible_csv_text()
+            with open(chosen, "w", encoding="utf-8", newline="") as handle:
+                handle.write(text)
+        except (OSError, ValueError) as exc:
+            self._show_experiment_error(f"Could not export CSV: {exc}")
+
 
     def _update_frequency_cursor_readout(self) -> None:
         if self._spectrum_frequencies.size == 0:
