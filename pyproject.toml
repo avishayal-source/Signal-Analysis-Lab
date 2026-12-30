@@ -4,9 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "signal-analysis-lab"
-version = "0.1.0"
-description = "Desktop teaching lab for sampled signals: step 1 sine generator and time-domain plot."
+version = "0.2.0"
+description = "Desktop teaching lab for sampled signals: sine generator with time, FFT, and Fourier series views."
 readme = "README.md"
+license = { text = "MIT" }
 requires-python = ">=3.10"
 dependencies = [
     "PySide6>=6.6",

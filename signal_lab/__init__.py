@@ -1,3 +1,3 @@
-"""Signal Analysis Lab — step 1: sine generator and time-domain view."""
+"""Signal Analysis Lab — sine generator with time, frequency, and Fourier series views."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

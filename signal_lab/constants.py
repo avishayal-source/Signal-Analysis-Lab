@@ -1,4 +1,4 @@
-"""Fixed sampling constants and generator parameter limits for step 1."""
+"""Fixed sampling constants, generator limits, and on-screen teaching notes."""
 
 from __future__ import annotations
 
@@ -46,3 +46,19 @@ PLOT_NOTE = (
     "This plot shows the sampled signal: amplitude versus time. "
     "The sample rate is 1000 Hz, so there are 1000 samples in 1 second."
 )
+
+FREQUENCY_NOTE = (
+    "This view is the FFT spectrum of the sampled signal. "
+    "The horizontal axis is frequency in hertz, from 0 to half the sample rate. "
+    "Magnitude is scaled so a sine on an FFT bin shows a peak near its amplitude."
+)
+
+FOURIER_NOTE = (
+    "Fourier series describes a periodic signal by harmonics of its fundamental. "
+    "A pure sine has one harmonic at its frequency. "
+    "The FFT spectrum is the frequency view of the finite sampled record and is shown for every signal."
+)
+
+VIEW_TIME = "Time domain"
+VIEW_FREQUENCY = "Frequency domain"
+VIEW_FOURIER = "Fourier series"
