@@ -25,11 +25,17 @@ from signal_lab.constants import (
     CHIRP_NOTE,
     COMPOSITE_COLOR,
     COMPOSITE_NOTE,
+    CURSOR_NOTE,
     DAMPED_NOTE,
     DECAY_NOTE,
     DURATION_S,
     FOURIER_NOTE,
     FOURIER_UNAVAILABLE_NOTE,
+    FREQUENCY_CURSOR_A_COLOR,
+    FREQUENCY_CURSOR_A_POS,
+    FREQUENCY_CURSOR_B_COLOR,
+    FREQUENCY_CURSOR_B_POS,
+    FREQUENCY_MEASUREMENT_NOTE,
     FREQUENCY_NOTE,
     FS_HZ,
     GAUSSIAN_NOTE,
@@ -40,6 +46,11 @@ from signal_lab.constants import (
     PLOT_NOTE,
     PULSE_NOTE,
     SOURCE_COLORS,
+    TIME_CURSOR_A_COLOR,
+    TIME_CURSOR_A_POS,
+    TIME_CURSOR_B_COLOR,
+    TIME_CURSOR_B_POS,
+    TIME_MEASUREMENT_NOTE,
     VIEW_FOURIER,
     VIEW_FREQUENCY,
     VIEW_TIME,
@@ -53,7 +64,13 @@ from signal_lab.constants import (
     ZERO_AMPLITUDE_Y_MAX,
     ZERO_AMPLITUDE_Y_MIN,
 )
+from signal_lab.cursors import pair_readout
 from signal_lab.fourier_series import harmonic_amplitudes
+from signal_lab.measurements import (
+    displayed_harmonics,
+    frequency_measurements,
+    time_measurements,
+)
 from signal_lab.parameter_row import ParameterRow
 from signal_lab.parameters import CompositeParameters, GeneratorParameters, default_source
 from signal_lab.source_editor import SourceEditor
@@ -64,7 +81,7 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle(APP_TITLE)
-        self.resize(1420, 900)
+        self.resize(1520, 980)
 
         self.composite = CompositeParameters()
         self.source_editors: list[SourceEditor] = []
@@ -92,6 +109,15 @@ class MainWindow(QMainWindow):
             for color in SOURCE_COLORS
         ]
         self.curve = self.plot.plot(pen=pg.mkPen(color=COMPOSITE_COLOR, width=2.5))
+        self.time_cursor_a = self._make_cursor(TIME_CURSOR_A_POS, TIME_CURSOR_A_COLOR, "A")
+        self.time_cursor_b = self._make_cursor(TIME_CURSOR_B_POS, TIME_CURSOR_B_COLOR, "B")
+        self.plot.addItem(self.time_cursor_a)
+        self.plot.addItem(self.time_cursor_b)
+        self._cursor_updating = False
+        self._time_axis = np.array([], dtype=float)
+        self._time_samples = np.array([], dtype=float)
+        self._spectrum_frequencies = np.array([], dtype=float)
+        self._spectrum_magnitude = np.array([], dtype=float)
 
         self.frequency_plot = pg.PlotWidget()
         self.frequency_plot.setTitle("Frequency domain")
@@ -108,6 +134,14 @@ class MainWindow(QMainWindow):
         self.spectrum_curve = self.frequency_plot.plot(
             pen=pg.mkPen(color="#d62728", width=2.5)
         )
+        self.frequency_cursor_a = self._make_cursor(
+            FREQUENCY_CURSOR_A_POS, FREQUENCY_CURSOR_A_COLOR, "A"
+        )
+        self.frequency_cursor_b = self._make_cursor(
+            FREQUENCY_CURSOR_B_POS, FREQUENCY_CURSOR_B_COLOR, "B"
+        )
+        self.frequency_plot.addItem(self.frequency_cursor_a)
+        self.frequency_plot.addItem(self.frequency_cursor_b)
 
         self.fourier_plot = pg.PlotWidget()
         self.fourier_plot.setTitle("Fourier series")
@@ -127,6 +161,7 @@ class MainWindow(QMainWindow):
         self.view_stack.addWidget(self.plot)
         self.view_stack.addWidget(self.frequency_plot)
         self.view_stack.addWidget(self.fourier_plot)
+        self.view_stack.setMinimumHeight(340)
 
         self.view_selector = QComboBox()
         self.view_selector.addItems([VIEW_TIME, VIEW_FREQUENCY, VIEW_FOURIER])
@@ -135,6 +170,27 @@ class MainWindow(QMainWindow):
         self.source_holder = QWidget()
         self.source_layout = QVBoxLayout(self.source_holder)
         self.source_layout.setContentsMargins(0, 0, 0, 0)
+
+        self.time_measurement_values = {
+            "mean": QLabel("—"),
+            "rms": QLabel("—"),
+            "variance": QLabel("—"),
+            "peak_to_peak": QLabel("—"),
+            "energy": QLabel("—"),
+            "crest_factor": QLabel("—"),
+        }
+        self.frequency_measurement_values = {
+            "dominant_frequency": QLabel("—"),
+            "spectral_peaks": QLabel("—"),
+            "harmonic_amplitudes": QLabel("—"),
+            "thd": QLabel("—"),
+        }
+        self.frequency_measurement_values["spectral_peaks"].setWordWrap(True)
+        self.frequency_measurement_values["harmonic_amplitudes"].setWordWrap(True)
+        self.time_cursor_readout = QLabel()
+        self.time_cursor_readout.setWordWrap(True)
+        self.frequency_cursor_readout = QLabel()
+        self.frequency_cursor_readout.setWordWrap(True)
 
         self._rebuild_source_editors()
         self._build_layout()
@@ -230,13 +286,14 @@ class MainWindow(QMainWindow):
 
         right = QVBoxLayout()
         right.addWidget(self.view_stack, stretch=1)
+        right.addWidget(self._measurement_panel())
         right.addWidget(self.plot_note)
 
         root = QHBoxLayout()
         left_widget = QWidget()
         left_widget.setLayout(left)
-        left_widget.setMinimumWidth(460)
-        left_widget.setMaximumWidth(520)
+        left_widget.setMinimumWidth(440)
+        left_widget.setMaximumWidth(500)
         right_widget = QWidget()
         right_widget.setLayout(right)
         root.addWidget(left_widget)
@@ -252,6 +309,10 @@ class MainWindow(QMainWindow):
         self.combine_selector.currentTextChanged.connect(self._on_combine_changed)
         self.add_source_button.clicked.connect(self.add_source)
         self.remove_source_button.clicked.connect(self.remove_source)
+        self.time_cursor_a.sigPositionChanged.connect(self._on_time_cursor_moved)
+        self.time_cursor_b.sigPositionChanged.connect(self._on_time_cursor_moved)
+        self.frequency_cursor_a.sigPositionChanged.connect(self._on_frequency_cursor_moved)
+        self.frequency_cursor_b.sigPositionChanged.connect(self._on_frequency_cursor_moved)
 
     def _on_combine_changed(self, mode: str) -> None:
         self.composite.mode = mode
@@ -338,6 +399,7 @@ class MainWindow(QMainWindow):
         self._update_time_view(sources, record)
         self._update_frequency_view(sources, record)
         self._update_fourier_view(record)
+        self._update_measurements(record)
         live_bits = []
         for index, source in self.composite.enabled_sources():
             live_bits.append(f"S{index + 1} {source.live_clause()}")
@@ -377,6 +439,8 @@ class MainWindow(QMainWindow):
             plotted.append(source_record.samples)
         self._clear_unused_curves(active)
         self.curve.setData(record.t, record.samples)
+        self._time_axis = np.asarray(record.t, dtype=float)
+        self._time_samples = np.asarray(record.samples, dtype=float)
         self._refresh_legends(active)
         stacked = np.concatenate(plotted) if plotted else record.samples
         self._update_axes(stacked)
@@ -394,6 +458,8 @@ class MainWindow(QMainWindow):
                 peak = max(peak, float(np.max(magnitude)))
         frequencies, magnitude = single_sided_spectrum(record)
         self.spectrum_curve.setData(frequencies, magnitude)
+        self._spectrum_frequencies = np.asarray(frequencies, dtype=float)
+        self._spectrum_magnitude = np.asarray(magnitude, dtype=float)
         if magnitude.size:
             peak = max(peak, float(np.max(magnitude)))
         self.frequency_plot.setXRange(0.0, record.fs / 2.0, padding=0)
@@ -462,3 +528,232 @@ class MainWindow(QMainWindow):
         params.clamp_all()
         editor.apply_parameters(params)
         self.refresh()
+
+    def _make_cursor(self, position: float, color: str, label: str) -> pg.InfiniteLine:
+        return pg.InfiniteLine(
+            pos=position,
+            angle=90,
+            movable=True,
+            pen=pg.mkPen(color=color, width=1.8, style=Qt.PenStyle.DashLine),
+            hoverPen=pg.mkPen(color=color, width=2.6),
+            label=label,
+            labelOpts={"position": 0.92, "color": color, "fill": (0, 0, 0, 160)},
+        )
+
+    def _measurement_panel(self) -> QWidget:
+        time_box = QGroupBox("Time measurements")
+        time_form = QFormLayout()
+        time_form.setVerticalSpacing(2)
+        time_form.addRow("Mean", self.time_measurement_values["mean"])
+        time_form.addRow("RMS", self.time_measurement_values["rms"])
+        time_form.addRow("Variance", self.time_measurement_values["variance"])
+        time_form.addRow("Peak-to-peak", self.time_measurement_values["peak_to_peak"])
+        time_form.addRow("Energy", self.time_measurement_values["energy"])
+        time_form.addRow("Crest factor", self.time_measurement_values["crest_factor"])
+        time_note = QLabel(TIME_MEASUREMENT_NOTE)
+        time_note.setWordWrap(True)
+        time_layout = QVBoxLayout()
+        time_layout.addLayout(time_form)
+        time_layout.addWidget(time_note)
+        time_box.setLayout(time_layout)
+
+        frequency_box = QGroupBox("Frequency measurements")
+        frequency_form = QFormLayout()
+        frequency_form.setVerticalSpacing(2)
+        frequency_form.addRow(
+            "Dominant frequency",
+            self.frequency_measurement_values["dominant_frequency"],
+        )
+        frequency_form.addRow(
+            "Spectral peaks",
+            self.frequency_measurement_values["spectral_peaks"],
+        )
+        frequency_form.addRow(
+            "Harmonic amplitudes",
+            self.frequency_measurement_values["harmonic_amplitudes"],
+        )
+        frequency_form.addRow("THD", self.frequency_measurement_values["thd"])
+        frequency_note = QLabel(FREQUENCY_MEASUREMENT_NOTE)
+        frequency_note.setWordWrap(True)
+        frequency_layout = QVBoxLayout()
+        frequency_layout.addLayout(frequency_form)
+        frequency_layout.addWidget(frequency_note)
+        frequency_box.setLayout(frequency_layout)
+
+        cursor_box = QGroupBox("Cursors")
+        cursor_layout = QVBoxLayout()
+        cursor_layout.addWidget(QLabel("Time cursors"))
+        cursor_layout.addWidget(self.time_cursor_readout)
+        cursor_layout.addWidget(QLabel("Frequency cursors"))
+        cursor_layout.addWidget(self.frequency_cursor_readout)
+        cursor_note = QLabel(CURSOR_NOTE)
+        cursor_note.setWordWrap(True)
+        cursor_layout.addWidget(cursor_note)
+        cursor_box.setLayout(cursor_layout)
+
+        panel = QWidget()
+        layout = QHBoxLayout(panel)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(time_box, stretch=1)
+        layout.addWidget(frequency_box, stretch=2)
+        layout.addWidget(cursor_box, stretch=2)
+        return panel
+
+    def _measurement_fundamental(self) -> float | None:
+        source = self._fourier_source()
+        if source is None:
+            return None
+        return source.frequency
+
+    def _update_measurements(self, record) -> None:
+        time_values = time_measurements(record.samples)
+        self.time_measurement_values["mean"].setText(f"{time_values.mean:.4f}")
+        self.time_measurement_values["rms"].setText(f"{time_values.rms:.4f}")
+        self.time_measurement_values["variance"].setText(f"{time_values.variance:.4f}")
+        self.time_measurement_values["peak_to_peak"].setText(f"{time_values.peak_to_peak:.4f}")
+        self.time_measurement_values["energy"].setText(f"{time_values.energy:.4f}")
+        if time_values.crest_factor is None:
+            self.time_measurement_values["crest_factor"].setText("undefined")
+        else:
+            self.time_measurement_values["crest_factor"].setText(
+                f"{time_values.crest_factor:.4f}"
+            )
+
+        frequency_values = frequency_measurements(
+            record,
+            preferred_fundamental_hz=self._measurement_fundamental(),
+        )
+        if frequency_values.dominant_frequency_hz is None:
+            self.frequency_measurement_values["dominant_frequency"].setText("not applicable")
+        else:
+            self.frequency_measurement_values["dominant_frequency"].setText(
+                f"{frequency_values.dominant_frequency_hz:.3f} Hz"
+            )
+        if frequency_values.peaks:
+            peak_text = ", ".join(
+                f"{peak.frequency_hz:.1f} Hz ({peak.magnitude:.3f})"
+                for peak in frequency_values.peaks
+            )
+        else:
+            peak_text = "none"
+        self.frequency_measurement_values["spectral_peaks"].setText(peak_text)
+
+        shown = displayed_harmonics(frequency_values.harmonics)
+        if frequency_values.harmonics is None:
+            self.frequency_measurement_values["harmonic_amplitudes"].setText("not applicable")
+        else:
+            harmonic_bits = [
+                f"H{item.harmonic} {item.amplitude:.3f}"
+                for item in shown
+            ]
+            fundamental = frequency_values.fundamental_hz
+            prefix = f"f0 = {fundamental:.3f} Hz. " if fundamental is not None else ""
+            self.frequency_measurement_values["harmonic_amplitudes"].setText(
+                prefix + ", ".join(harmonic_bits)
+            )
+
+        if frequency_values.thd_ratio is None or frequency_values.thd_percent is None:
+            self.frequency_measurement_values["thd"].setText("not applicable")
+        else:
+            self.frequency_measurement_values["thd"].setText(
+                f"{frequency_values.thd_ratio:.4f} ({frequency_values.thd_percent:.2f}%)"
+            )
+
+        self._snap_time_cursors()
+        self._snap_frequency_cursors()
+        self._update_time_cursor_readout()
+        self._update_frequency_cursor_readout()
+
+    def _on_time_cursor_moved(self) -> None:
+        if self._cursor_updating:
+            return
+        self._snap_time_cursors()
+        self._update_time_cursor_readout()
+
+    def _on_frequency_cursor_moved(self) -> None:
+        if self._cursor_updating:
+            return
+        self._snap_frequency_cursors()
+        self._update_frequency_cursor_readout()
+
+    def _snap_time_cursors(self) -> None:
+        if self._time_axis.size == 0:
+            return
+        self._cursor_updating = True
+        try:
+            readout = pair_readout(
+                self._time_axis,
+                self._time_samples,
+                float(self.time_cursor_a.value()),
+                float(self.time_cursor_b.value()),
+            )
+            if float(self.time_cursor_a.value()) != readout.cursor_a.axis:
+                self.time_cursor_a.setValue(readout.cursor_a.axis)
+            if float(self.time_cursor_b.value()) != readout.cursor_b.axis:
+                self.time_cursor_b.setValue(readout.cursor_b.axis)
+        finally:
+            self._cursor_updating = False
+
+    def _snap_frequency_cursors(self) -> None:
+        if self._spectrum_frequencies.size == 0:
+            return
+        self._cursor_updating = True
+        try:
+            readout = pair_readout(
+                self._spectrum_frequencies,
+                self._spectrum_magnitude,
+                float(self.frequency_cursor_a.value()),
+                float(self.frequency_cursor_b.value()),
+            )
+            if float(self.frequency_cursor_a.value()) != readout.cursor_a.axis:
+                self.frequency_cursor_a.setValue(readout.cursor_a.axis)
+            if float(self.frequency_cursor_b.value()) != readout.cursor_b.axis:
+                self.frequency_cursor_b.setValue(readout.cursor_b.axis)
+        finally:
+            self._cursor_updating = False
+
+    def _update_time_cursor_readout(self) -> None:
+        if self._time_axis.size == 0:
+            self.time_cursor_readout.setText("No samples.")
+            return
+        readout = pair_readout(
+            self._time_axis,
+            self._time_samples,
+            float(self.time_cursor_a.value()),
+            float(self.time_cursor_b.value()),
+        )
+        self.time_cursor_readout.setText(
+            "Cursor A: t = {0:.3f} s, amplitude = {1:.4f}\n"
+            "Cursor B: t = {2:.3f} s, amplitude = {3:.4f}\n"
+            "Delta: Δt = {4:.3f} s, Δamplitude = {5:.4f}".format(
+                readout.cursor_a.axis,
+                readout.cursor_a.value,
+                readout.cursor_b.axis,
+                readout.cursor_b.value,
+                readout.delta_axis,
+                readout.delta_value,
+            )
+        )
+
+    def _update_frequency_cursor_readout(self) -> None:
+        if self._spectrum_frequencies.size == 0:
+            self.frequency_cursor_readout.setText("No spectrum.")
+            return
+        readout = pair_readout(
+            self._spectrum_frequencies,
+            self._spectrum_magnitude,
+            float(self.frequency_cursor_a.value()),
+            float(self.frequency_cursor_b.value()),
+        )
+        self.frequency_cursor_readout.setText(
+            "Cursor A: f = {0:.3f} Hz, magnitude = {1:.4f}\n"
+            "Cursor B: f = {2:.3f} Hz, magnitude = {3:.4f}\n"
+            "Delta: Δf = {4:.3f} Hz, Δmagnitude = {5:.4f}".format(
+                readout.cursor_a.axis,
+                readout.cursor_a.value,
+                readout.cursor_b.axis,
+                readout.cursor_b.value,
+                readout.delta_axis,
+                readout.delta_value,
+            )
+        )
